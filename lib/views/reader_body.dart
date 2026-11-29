@@ -18,7 +18,7 @@ import 'sentence_extras.dart';
 import 'sentence_tap.dart';
 
 /// 精读正文。
-class ReaderBody extends StatelessWidget {
+class ReaderBody extends StatefulWidget {
   const ReaderBody({
     super.key,
     required this.article,
@@ -51,28 +51,54 @@ class ReaderBody extends StatelessWidget {
   final void Function(Sentence sentence, int index, String word)? onTapWord;
 
   @override
+  State<ReaderBody> createState() => _ReaderBodyState();
+}
+
+class _ReaderBodyState extends State<ReaderBody> {
+  /// 正文自己的滚动控制器：常驻滚动条要靠它算 thumb 长度。
+  final ScrollController _scroll = ScrollController();
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final article = widget.article;
     final byId = {for (final s in article.sentences) s.id: s};
-    return ListView.builder(
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
-      itemCount: article.paragraphs.length,
-      itemBuilder: (context, i) {
-        final para = article.paragraphs[i];
-        final sentences = [
-          for (final id in para.sentenceIds)
-            if (byId[id] != null) byId[id]!,
-        ];
-        return Padding(
-          padding: const EdgeInsets.only(bottom: 16),
-          child: Wrap(
-            runSpacing: 2,
-            crossAxisAlignment: WrapCrossAlignment.start,
-            children: [
-              for (final s in sentences) ..._sentenceChildren(context, s),
-            ],
-          ),
-        );
-      },
+    // 右侧常驻滚动条 = 文章滚动进度：thumb 越短说明读得越深。
+    // 用 `Scrollbar` 而不是另画一条进度线：拖 thumb 还能直接跳，成本一样。
+    // 用户 2026-11-29 要求加，读长文时心里有个数。
+    return Scrollbar(
+      key: const ValueKey<String>('reader-scrollbar'),
+      controller: _scroll,
+      thumbVisibility: true,
+      thickness: 3,
+      radius: const Radius.circular(2),
+      child: ListView.builder(
+        controller: _scroll,
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+        itemCount: article.paragraphs.length,
+        itemBuilder: (context, i) {
+          final para = article.paragraphs[i];
+          final sentences = [
+            for (final id in para.sentenceIds)
+              if (byId[id] != null) byId[id]!,
+          ];
+          return Padding(
+            padding: const EdgeInsets.only(bottom: 16),
+            child: Wrap(
+              runSpacing: 2,
+              crossAxisAlignment: WrapCrossAlignment.start,
+              children: [
+                for (final s in sentences) ..._sentenceChildren(context, s),
+              ],
+            ),
+          );
+        },
+      ),
     );
   }
 
@@ -85,34 +111,34 @@ class ReaderBody extends StatelessWidget {
   List<Widget> _sentenceChildren(BuildContext context, Sentence s) {
     final extras = SentenceExtras(
       sentence: s,
-      showTranslation: showTranslation,
-      showLanguage: showLanguage,
+      showTranslation: widget.showTranslation,
+      showLanguage: widget.showLanguage,
     );
-    final hasExtras = (showTranslation &&
+    final hasExtras = (widget.showTranslation &&
             (s.translation ?? '').trim().isNotEmpty) ||
-        (showLanguage && getSentenceLanguages(s).isNotEmpty);
+        (widget.showLanguage && getSentenceLanguages(s).isNotEmpty);
 
-    final picking = pick != null && pick!.enabled;
+    final picking = widget.pick != null && widget.pick!.enabled;
     // 句尾带一个空格：段落里句子是连着排的，这个空格就是句子之间的间隔。
     // 拆词渲染时它是末尾的 tail，会原样保留。
     final body = PickableSentence(
       sentenceId: s.id,
       text: '${s.text} ',
-      pick: pick,
+      pick: widget.pick,
       style: Theme.of(context).textTheme.bodyLarge,
-      highlight: s.id == selected,
-      pickedLemmas: pickedLemmas,
-      onTapWord: (index, word) => onTapWord?.call(s, index, word),
+      highlight: s.id == widget.selected,
+      pickedLemmas: widget.pickedLemmas,
+      onTapWord: (index, word) => widget.onTapWord?.call(s, index, word),
     );
     // 选词模式开着时，点句子的语义是「点词」（交给 PickableSentence）；
     // 平时点一下朗读这一句（用户 2026-11-15 要求，替代老的取词面板），
     // 长按复制整句 —— 手势实现在 `sentence_tap.dart`，速读页共用同一份。
-    final tappable = picking || onTapSentence == null
+    final tappable = picking || widget.onTapSentence == null
         ? body
         : SentenceTapRegion(
             key: ValueKey('sentence-${s.id}'),
             text: s.text,
-            onTap: () => onTapSentence!(s),
+            onTap: () => widget.onTapSentence!(s),
             child: body,
           );
 
