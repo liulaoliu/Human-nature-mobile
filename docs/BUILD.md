@@ -92,7 +92,7 @@ flutter build apk --release --target-platform android-x64 -PtargetAbi=x64
 - 不会把 `assets/data/` 的 34.8MB 开发样本挪走（脚本会），包会白胖 34MB；
 - 不会传 `-PtargetAbi`，走缺省 arm64 但 Flutter 插件仍可能覆盖。
 
-## 五、两种已知的构建期噪音
+## 五、三种已知的构建期噪音
 
 - **`scripts/build_release.bat` 现在按「APK 的 mtime 晚于本轮开始时间」判完成**
   （2026-11-15 修）。旧写法只看 `if exist "%APK%"`，上一轮的包还在时会立刻
@@ -101,6 +101,17 @@ flutter build apk --release --target-platform android-x64 -PtargetAbi=x64
 - **KGP 警告**（`file_picker, flutter_onnxruntime, flutter_tts, neural_tts,
   record_android, share_plus` 用了 Kotlin Gradle Plugin）：
   `Future versions of Flutter will fail to build...`，现在不挡，将来要升插件。
+- **别在 Git Bash 里用 `cmd //c "scripts\build_release.bat"` 调这个脚本**
+  （2026-11-29 踩过）：脚本里的 `chcp 65001` 会让 cmd 重读后续中文 `REM` 行时
+  错位，报一串「'构建（默认...' 不是内部或外部命令」，而且它已经把
+  `assets/data/economist-backup-2026-11-10.json` 挪到 `%TEMP%` 就退出了，
+  **要手动挪回来**（这次是 `I:\.cache\temp\dlaoshi_devdata.json`）。
+  走 cmd 窗口直接跑，或像这次一样绕开脚本、手动挪样本后执行它内部那条：
+  ```bat
+  flutter build apk --release --target-platform android-arm64 ^
+    --obfuscate --split-debug-info=build/symbols -PtargetAbi=arm64
+  ```
+
 
 ## 六、装到手机
 
