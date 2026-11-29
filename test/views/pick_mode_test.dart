@@ -138,11 +138,15 @@ void main() {
     await tester.pump();
 
     await tester.tap(find.text('加入生词本'));
-    // 落库是真实 IO，要走异步。
-    await tester.runAsync(
-      () => Future<void>.delayed(const Duration(milliseconds: 60)),
-    );
-    await tester.pump();
+    // 落库是真实 IO：真时钟走一段、假时钟推一帧，直到选中被清空。
+    // 原来固定等 60ms，全量并行时偶尔不够（2026-11-29 跑出过一次失败）；
+    // 与 reader_page_test 里「关选词落统计」用同一套推法。
+    for (var i = 0; i < 25 && pick.count > 0; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 20)),
+      );
+      await tester.pump();
+    }
 
     expect(pick.count, 0, reason: '加完要清空选中');
     final library = await tester.runAsync(vocab.load);
