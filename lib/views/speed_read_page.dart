@@ -252,11 +252,14 @@ class _Reader extends StatelessWidget {
   }
 }
 
-/// 吸顶：第几句（左右各一个翻句按钮）、读秒、进度条。
+/// 吸顶：第几句（左右各一个翻句按钮）与读秒。
 ///
 /// 翻句按钮常驻在「第 x / xx 句」右侧（用户 2026-11-15 要求）：
 /// 读、揭晓、拷打三个阶段都能直接翻，不用滚到底部去找。
 /// 它只移动游标、不记成绩 —— 想记成绩要走底部主按钮。
+///
+/// 用户 2026-11-29 要求去掉读秒下面那条进度条：它和「12.3s / 18.0s」
+/// 说的是同一件事，每句重置时还会闪一下，只留时间就够了。
 class _TopBar extends StatelessWidget {
   const _TopBar({required this.vm});
 
@@ -268,54 +271,42 @@ class _TopBar extends StatelessWidget {
     final dim = theme.colorScheme.onSurfaceVariant;
     final target = vm.target;
     final elapsed = vm.elapsedMs;
-    final progress = target <= 0 ? 0.0 : (elapsed / target).clamp(0.0, 1.0);
     final over = elapsed > target;
     return Container(
+      key: const ValueKey<String>('speed-topbar'),
       color: theme.colorScheme.surface,
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 10),
-      child: Column(
+      child: Row(
         children: [
-          Row(
-            children: [
-              Text(
-                '第 ${vm.index + 1} / ${vm.total} 句',
-                style: theme.textTheme.labelLarge,
-              ),
-              const SizedBox(width: 2),
-              _NavButton(
-                key: const ValueKey<String>('speed-prev'),
-                tooltip: '上一句',
-                icon: Icons.chevron_left,
-                onPressed: vm.index > 0 ? () => vm.go(-1) : null,
-              ),
-              _NavButton(
-                key: const ValueKey<String>('speed-next'),
-                tooltip: '下一句',
-                icon: Icons.chevron_right,
-                onPressed: vm.index + 1 < vm.total ? () => vm.go(1) : null,
-              ),
-              const Spacer(),
-              Text(
-                _seconds(elapsed),
-                style: theme.textTheme.titleSmall?.copyWith(
-                  color: over ? theme.colorScheme.error : null,
-                  fontFeatures: const [FontFeature.tabularFigures()],
-                ),
-              ),
-              Text(
-                ' / ${_seconds(target)}',
-                style: theme.textTheme.bodySmall?.copyWith(color: dim),
-              ),
-            ],
+          Text(
+            '第 ${vm.index + 1} / ${vm.total} 句',
+            style: theme.textTheme.labelLarge,
           ),
-          const SizedBox(height: 6),
-          ClipRRect(
-            borderRadius: BorderRadius.circular(3),
-            child: LinearProgressIndicator(
-              value: progress,
-              minHeight: 4,
+          const SizedBox(width: 2),
+          _NavButton(
+            key: const ValueKey<String>('speed-prev'),
+            tooltip: '上一句',
+            icon: Icons.chevron_left,
+            onPressed: vm.index > 0 ? () => vm.go(-1) : null,
+          ),
+          _NavButton(
+            key: const ValueKey<String>('speed-next'),
+            tooltip: '下一句',
+            icon: Icons.chevron_right,
+            onPressed: vm.index + 1 < vm.total ? () => vm.go(1) : null,
+          ),
+          const Spacer(),
+          Text(
+            _seconds(elapsed),
+            key: const ValueKey<String>('speed-timing'),
+            style: theme.textTheme.titleSmall?.copyWith(
               color: over ? theme.colorScheme.error : null,
+              fontFeatures: const [FontFeature.tabularFigures()],
             ),
+          ),
+          Text(
+            ' / ${_seconds(target)}',
+            style: theme.textTheme.bodySmall?.copyWith(color: dim),
           ),
         ],
       ),

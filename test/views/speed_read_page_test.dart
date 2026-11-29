@@ -74,6 +74,15 @@ void main() {
     expect(find.byKey(const ValueKey<String>('speed-next')), findsOneWidget);
     expect(find.text('读完了'), findsOneWidget);
     expect(find.textContaining('keep up with the news'), findsOneWidget);
+    // 顶部只留读秒：进度条用户 2026-11-29 要求去掉，别再漏回来。
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey<String>('speed-topbar')),
+        matching: find.byType(LinearProgressIndicator),
+      ),
+      findsNothing,
+    );
+    expect(find.byKey(const ValueKey<String>('speed-timing')), findsOneWidget);
 
     await smokeFinish(tester);
   });
