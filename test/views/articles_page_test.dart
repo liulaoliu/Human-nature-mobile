@@ -98,7 +98,7 @@ void main() {
     expect(find.text('Beta story'), findsOneWidget);
   });
 
-  testWidgets('文章按书分组：书名排序、可收起、搜索时全展开，单篇固定展开',
+  testWidgets('文章按书分组：书名排序、书组默认收起可展开、搜索时全展开，单篇固定展开',
       (tester) async {
     smokeUseTallScreen(tester);
     final db = await smokeOpenDb(tester);
@@ -147,16 +147,33 @@ void main() {
       lessThan(tester.getTopLeft(find.text('单篇（1）')).dy),
     );
 
+    // 书分组默认收起，只有单篇固定展开。
+    expect(find.text('Alpha 1'), findsNothing);
+    expect(find.text('Alpha 2'), findsNothing);
+    expect(find.text('Zeta 1'), findsNothing);
+    expect(find.text('Loose 1'), findsOneWidget);
+
+    // 点书标题展开，再点收起。
+    await tester.tap(find.byKey(const ValueKey('article-group-Book A')));
+    await tester.pump();
+    expect(find.text('Alpha 1'), findsOneWidget);
+    expect(find.text('Alpha 2'), findsOneWidget);
+    expect(find.text('Zeta 1'), findsNothing);
+
     await tester.tap(find.byKey(const ValueKey('article-group-Book A')));
     await tester.pump();
     expect(find.text('Alpha 1'), findsNothing);
     expect(find.text('Alpha 2'), findsNothing);
-    expect(find.text('Zeta 1'), findsOneWidget);
 
     // 单篇固定展开。
     await tester.tap(find.byKey(const ValueKey('article-group-单篇')));
     await tester.pump();
     expect(find.text('Loose 1'), findsOneWidget);
+
+    // 展开另一本书，后面验证搜索清空后会恢复它原来的展开状态。
+    await tester.tap(find.byKey(const ValueKey('article-group-Book Z')));
+    await tester.pump();
+    expect(find.text('Zeta 1'), findsOneWidget);
 
     // 搜索强制展开被收起的分组。
     await tester.tap(find.byKey(const ValueKey('articles-search-toggle')));
@@ -167,9 +184,44 @@ void main() {
     expect(find.text('Alpha 2'), findsOneWidget);
     expect(find.text('Zeta 1'), findsNothing);
 
-    // 清空搜索后恢复原来的收起状态。
+    // 清空搜索后恢复原来的收起状态：Book A 仍收起，Book Z 仍展开。
     await tester.enterText(find.byType(TextField), '');
     await tester.pump();
+    expect(find.text('Alpha 1'), findsNothing);
+    expect(find.text('Zeta 1'), findsOneWidget);
+
+    await smokeFinish(tester);
+  });
+
+  testWidgets('当前篇在书分组里：定位时自动展开所在书组，其余书组默认收起',
+      (tester) async {
+    smokeUseTallScreen(tester);
+    final db = await smokeOpenDb(tester);
+    late String targetId;
+    await tester.runAsync(() async {
+      final svc = ArticleImportService(ArticleRepository(db));
+      await svc.createFromText(
+        raw: 'Alpha one.',
+        title: 'Alpha 1',
+        book: 'Book A',
+        now: DateTime.utc(2026, 10, 1),
+      );
+      final target = await svc.createFromText(
+        raw: 'Zeta one.',
+        title: 'Zeta 1',
+        book: 'Book Z',
+        now: DateTime.utc(2026, 10, 2),
+      );
+      targetId = target!.id;
+    });
+
+    await smokePump(tester, smokeApp(db, const ArticlesPage()));
+    // 模拟页面已打开后再切到某一篇（当前篇变化触发列表重建）。
+    await tester.runAsync(() => smokeCurrent.select(targetId));
+    await tester.pump();
+
+    expect(find.text('📖 Book A（1）'), findsOneWidget);
+    expect(find.text('📖 Book Z（1）'), findsOneWidget);
     expect(find.text('Alpha 1'), findsNothing);
     expect(find.text('Zeta 1'), findsOneWidget);
 

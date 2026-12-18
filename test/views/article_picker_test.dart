@@ -33,7 +33,8 @@ void main() {
     _row('loose1', title: 'Loose One', createdAt: '2026-10-01T00:00:00.000Z'),
   ];
 
-  testWidgets('[Dart] 按书分组：书名排序、单篇最后、组内按建立时间升序', (tester) async {
+  testWidgets('[Dart] 按书分组：书名排序、单篇最后、书组默认收起、单篇固定展开',
+      (tester) async {
     await tester.pumpWidget(_app(rows));
 
     expect(find.text('📖 Book A（2）'), findsOneWidget);
@@ -47,27 +48,33 @@ void main() {
     expect(yA, lessThan(yZ));
     expect(yZ, lessThan(ySingle));
 
-    final yOne = tester.getTopLeft(find.text('Alpha One')).dy;
-    final yTwo = tester.getTopLeft(find.text('Alpha Two')).dy;
-    expect(yOne, lessThan(yTwo));
-    expect(find.text('Zeta'), findsOneWidget);
+    // 书分组默认收起；单篇固定展开。
+    expect(find.text('Alpha One'), findsNothing);
+    expect(find.text('Alpha Two'), findsNothing);
+    expect(find.text('Zeta'), findsNothing);
     expect(find.text('Loose One'), findsOneWidget);
     expect(find.text('Loose Two'), findsOneWidget);
   });
 
-  testWidgets('[Dart] 点书标题收起 / 展开；单篇固定展开不可收', (tester) async {
+  testWidgets('[Dart] 书组点标题展开 / 收起；单篇固定展开不可收', (tester) async {
     await tester.pumpWidget(_app(rows));
+
+    await tester.tap(find.byKey(const ValueKey('pick-group-Book A')));
+    await tester.pump();
+    expect(find.text('Alpha One'), findsOneWidget);
+    expect(find.text('Alpha Two'), findsOneWidget);
+    expect(find.text('Zeta'), findsNothing);
+    expect(
+      tester.getTopLeft(find.text('Alpha One')).dy,
+      lessThan(tester.getTopLeft(find.text('Alpha Two')).dy),
+    );
 
     await tester.tap(find.byKey(const ValueKey('pick-group-Book A')));
     await tester.pump();
     expect(find.text('Alpha One'), findsNothing);
     expect(find.text('Alpha Two'), findsNothing);
     expect(find.text('📖 Book A（2）'), findsOneWidget);
-    expect(find.text('Zeta'), findsOneWidget);
-
-    await tester.tap(find.byKey(const ValueKey('pick-group-Book A')));
-    await tester.pump();
-    expect(find.text('Alpha One'), findsOneWidget);
+    expect(find.text('Loose One'), findsOneWidget);
 
     // 单篇没有收起语义：点了也还在。
     await tester.tap(find.byKey(const ValueKey('pick-group-单篇')));
@@ -79,8 +86,9 @@ void main() {
   testWidgets('[Dart] 搜索时强制展开所有分组，清空后恢复原收起状态', (tester) async {
     await tester.pumpWidget(_app(rows));
 
-    await tester.tap(find.byKey(const ValueKey('pick-group-Book A')));
+    await tester.tap(find.byKey(const ValueKey('pick-group-Book Z')));
     await tester.pump();
+    expect(find.text('Zeta'), findsOneWidget);
     expect(find.text('Alpha One'), findsNothing);
 
     await tester.enterText(find.byType(TextField), 'Alpha');

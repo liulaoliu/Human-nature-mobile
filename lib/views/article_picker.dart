@@ -100,8 +100,8 @@ class ArticlePickerSheet extends StatefulWidget {
 class _ArticlePickerSheetState extends State<ArticlePickerSheet> {
   final TextEditingController _query = TextEditingController();
 
-  /// 收起来的书分组（默认全部展开；「单篇」固定展开，不进这里）。
-  final Set<String> _closedGroups = <String>{};
+  /// 展开着的书分组（默认全部收起；「单篇」固定展开，不进这里）。
+  final Set<String> _openGroups = <String>{};
 
   @override
   void dispose() {
@@ -110,7 +110,7 @@ class _ArticlePickerSheetState extends State<ArticlePickerSheet> {
   }
 
   /// 分组摊平成可滚条目：书标题 + （展开时）文章行。
-  /// 搜索时强制所有分组展开（与 Web `ArticlePicker.tsx` 同口径）。
+  /// 书分组默认收起（「单篇」固定展开）；搜索时强制所有分组展开。
   List<Object> _entriesOf(
     List<(String, List<ArticleRow>)> groups, {
     required bool searching,
@@ -121,7 +121,7 @@ class _ArticlePickerSheetState extends State<ArticlePickerSheet> {
       final list = group.$2;
       final collapsible = name != singleArticleGroup;
       final expanded =
-          !collapsible || searching || !_closedGroups.contains(name);
+          !collapsible || searching || _openGroups.contains(name);
       entries.add(_PickerGroupHeader(
         name: name,
         count: list.length,
@@ -237,8 +237,8 @@ class _ArticlePickerSheetState extends State<ArticlePickerSheet> {
         key: ValueKey('pick-group-${header.name}'),
         onTap: header.collapsible
             ? () => setState(() {
-                  if (!_closedGroups.remove(header.name)) {
-                    _closedGroups.add(header.name);
+                  if (!_openGroups.remove(header.name)) {
+                    _openGroups.add(header.name);
                   }
                 })
             : null,

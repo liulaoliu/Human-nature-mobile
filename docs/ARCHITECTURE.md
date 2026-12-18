@@ -83,9 +83,9 @@ URL query 驱动面板（`?p=write&wv=history`）、sticky 吸顶/吸底、hover
 - 列表行模型 `ArticleRow` 在 `lib/models/article_row.dart`（`article_repository.dart` 继续
   转出兼容旧引用），core 才能在不反向依赖 data 的前提下做分组。
 - `lib/views/articles_page.dart` 与 `lib/views/article_picker.dart` 都把分组摊平成
-  `ListView.builder` 条目（标题行 + 展开的文章行）：书分组可收起 / 展开，标题显示
-  `📖 <书名>（N）`，`单篇（N）` 固定展开；搜索时强制展开所有分组；
-  列表页定位「本篇」前先展开它所在分组。
+  `ListView.builder` 条目（标题行 + 展开的文章行）：书分组默认收起，标题显示
+  `📖 <书名>（N）`，点标题展开 / 收起；`单篇（N）` 固定展开；搜索时强制展开所有分组；
+  列表页定位「本篇」前先自动展开它所在的书组。
 
 ### 大块文字要「景深」时，用逐行仿射，别用透视 `Transform`
 

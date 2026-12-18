@@ -42,8 +42,8 @@ class _ArticlesPageState extends State<ArticlesPage> {
   /// 已经定位过的那一篇：同一篇不重复滚（每次 build 都会调一次定位）。
   String _revealedFor = '';
 
-  /// 用户手动收起的分组（默认全部展开；「单篇」固定展开，不进这里）。
-  final Set<String> _closedGroups = <String>{};
+  /// 用户展开的书分组（默认全部收起；「单篇」固定展开，不进这里）。
+  final Set<String> _openGroups = <String>{};
 
   /// 一行的高度，用来在目标行还没建出来时先估算跳转位置。
   ///
@@ -83,7 +83,7 @@ class _ArticlesPageState extends State<ArticlesPage> {
     if (_revealedFor == articleId) return;
     for (final group in groups) {
       if (group.$2.any((ArticleRow row) => row.id == articleId)) {
-        _closedGroups.remove(group.$1);
+        _openGroups.add(group.$1);
         return;
       }
     }
@@ -166,7 +166,7 @@ class _ArticlesPageState extends State<ArticlesPage> {
   /// 把分组摊平成可滚的条目：标题行 + （展开时）文章行。
   ///
   /// 摊平后再交给 `ListView.builder`，上千篇也只建可视区附近的行。
-  /// 搜索时强制所有分组展开（与 Web 选择器同口径）。
+  /// 书分组默认收起（「单篇」固定展开）；搜索时强制所有分组展开（与 Web 同口径）。
   List<Object> _entriesOf(
     List<(String, List<ArticleRow>)> groups, {
     required bool searching,
@@ -177,7 +177,7 @@ class _ArticlesPageState extends State<ArticlesPage> {
       final list = group.$2;
       final collapsible = name != singleArticleGroup;
       final expanded =
-          !collapsible || searching || !_closedGroups.contains(name);
+          !collapsible || searching || _openGroups.contains(name);
       entries.add(_GroupHeader(
         name: name,
         count: list.length,
@@ -273,8 +273,8 @@ class _ArticlesPageState extends State<ArticlesPage> {
                               header: entry,
                               onToggle: entry.collapsible
                                   ? () => setState(() {
-                                        if (!_closedGroups.remove(entry.name)) {
-                                          _closedGroups.add(entry.name);
+                                        if (!_openGroups.remove(entry.name)) {
+                                          _openGroups.add(entry.name);
                                         }
                                       })
                                   : null,
