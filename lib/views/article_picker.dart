@@ -14,8 +14,8 @@ library;
 
 import 'package:flutter/material.dart';
 
+import '../core/article_order.dart';
 import '../core/article_vocab.dart' show articleVocabCount;
-import '../data/repositories/article_repository.dart';
 import '../models/vocab.dart' show VocabLibrary;
 
 /// 按标题模糊匹配文章。
@@ -100,16 +100,46 @@ class ArticlePickerSheet extends StatefulWidget {
 class _ArticlePickerSheetState extends State<ArticlePickerSheet> {
   final TextEditingController _query = TextEditingController();
 
+  /// 收起来的书分组（默认全部展开；「单篇」固定展开，不进这里）。
+  final Set<String> _closedGroups = <String>{};
+
   @override
   void dispose() {
     _query.dispose();
     super.dispose();
   }
 
+  /// 分组摊平成可滚条目：书标题 + （展开时）文章行。
+  /// 搜索时强制所有分组展开（与 Web `ArticlePicker.tsx` 同口径）。
+  List<Object> _entriesOf(
+    List<(String, List<ArticleRow>)> groups, {
+    required bool searching,
+  }) {
+    final entries = <Object>[];
+    for (final group in groups) {
+      final name = group.$1;
+      final list = group.$2;
+      final collapsible = name != singleArticleGroup;
+      final expanded =
+          !collapsible || searching || !_closedGroups.contains(name);
+      entries.add(_PickerGroupHeader(
+        name: name,
+        count: list.length,
+        expanded: expanded,
+        collapsible: collapsible,
+      ));
+      if (expanded) entries.addAll(list);
+    }
+    return entries;
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final matched = articleSearchMatches(widget.articles, _query.text);
+    final searching = _query.text.trim().isNotEmpty;
+    final entries =
+        _entriesOf(groupSavedArticles(matched), searching: searching);
     return ConstrainedBox(
       constraints: BoxConstraints(
         maxHeight: MediaQuery.sizeOf(context).height * 0.86,
@@ -156,9 +186,13 @@ class _ArticlePickerSheetState extends State<ArticlePickerSheet> {
                   )
                 : ListView.builder(
                     shrinkWrap: true,
-                    itemCount: matched.length,
+                    itemCount: entries.length,
                     itemBuilder: (context, i) {
-                      final row = matched[i];
+                      final entry = entries[i];
+                      if (entry is _PickerGroupHeader) {
+                        return _buildGroupHeader(theme, entry);
+                      }
+                      final row = entry as ArticleRow;
                       final current = row.id == widget.currentId;
                       return ListTile(
                         key: ValueKey('pick-article-${row.id}'),
@@ -192,6 +226,52 @@ class _ArticlePickerSheetState extends State<ArticlePickerSheet> {
     );
   }
 
+  /// 书分组标题：`📖 <书名>（N）` / `单篇（N）`，可点收起 / 展开。
+  Widget _buildGroupHeader(ThemeData theme, _PickerGroupHeader header) {
+    final label = header.name == singleArticleGroup
+        ? '${header.name}（${header.count}）'
+        : '📖 ${header.name}（${header.count}）';
+    return Material(
+      color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.35),
+      child: InkWell(
+        key: ValueKey('pick-group-${header.name}'),
+        onTap: header.collapsible
+            ? () => setState(() {
+                  if (!_closedGroups.remove(header.name)) {
+                    _closedGroups.add(header.name);
+                  }
+                })
+            : null,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 6),
+          child: Row(
+            children: [
+              if (header.collapsible) ...[
+                Icon(
+                  header.expanded ? Icons.expand_more : Icons.chevron_right,
+                  size: 18,
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+                const SizedBox(width: 4),
+              ],
+              Expanded(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.labelLarge?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   String _subtitleOf(ArticleRow row) {
     final parts = <String>[];
     if (row.book != null && row.book!.isNotEmpty) parts.add(row.book!);
@@ -201,6 +281,21 @@ class _ArticlePickerSheetState extends State<ArticlePickerSheet> {
     parts.add('$words 个生词');
     return parts.join(' · ');
   }
+}
+
+/// 选择器里的书分组标题（摊平列表用）。
+class _PickerGroupHeader {
+  const _PickerGroupHeader({
+    required this.name,
+    required this.count,
+    required this.expanded,
+    required this.collapsible,
+  });
+
+  final String name;
+  final int count;
+  final bool expanded;
+  final bool collapsible;
 }
 
 /// 搜索输入框（固定样式，列表由调用方摆）。

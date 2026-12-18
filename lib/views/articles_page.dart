@@ -12,8 +12,8 @@ import 'package:flutter/material.dart';
 import '../widgets/status_bar.dart';
 import 'package:provider/provider.dart';
 
+import '../core/article_order.dart';
 import '../core/article_vocab.dart' show articleVocabCount;
-import '../data/repositories/article_repository.dart';
 import '../viewmodels/current_article_view_model.dart';
 import '../viewmodels/reader_view_model.dart';
 import 'article_picker.dart'
@@ -42,10 +42,16 @@ class _ArticlesPageState extends State<ArticlesPage> {
   /// 已经定位过的那一篇：同一篇不重复滚（每次 build 都会调一次定位）。
   String _revealedFor = '';
 
+  /// 用户手动收起的分组（默认全部展开；「单篇」固定展开，不进这里）。
+  final Set<String> _closedGroups = <String>{};
+
   /// 一行的高度，用来在目标行还没建出来时先估算跳转位置。
   ///
   /// 首帧量到的真实值会覆盖它；[ListTile] 标题一行 + 副标题一行的常规高是 72。
   double _tileExtent = 72;
+
+  /// 分组标题固定行高（估位置时按这个加，和 [_GroupHeaderTile] 的 SizedBox 一致）。
+  static const double _groupHeaderExtent = 44;
 
   /// 定位最多试几轮：每轮「跳到估算位置 → 等一帧 → 看目标行建出来没」。
   static const int _revealTries = 6;
@@ -71,30 +77,49 @@ class _ArticlesPageState extends State<ArticlesPage> {
     super.dispose();
   }
 
+  /// 把「本篇」所在的书分组先展开：收起来的话目标行根本不会建出来。
+  void _expandGroupOf(List<(String, List<ArticleRow>)> groups, String? articleId) {
+    if (articleId == null || articleId.isEmpty) return;
+    if (_revealedFor == articleId) return;
+    for (final group in groups) {
+      if (group.$2.any((ArticleRow row) => row.id == articleId)) {
+        _closedGroups.remove(group.$1);
+        return;
+      }
+    }
+  }
+
   /// 进页面就把「本篇」滚到眼前（用户 m12872：「懒得滑」）。
   ///
   /// 只在「当前文章变了 / 第一次画出列表」时滚一次 —— build 每次都会调它，
   /// 所以用 [_revealedFor] 记住已经定位过哪一篇，避免用户自己滑动后被弹回去。
-  void _revealCurrent(List<ArticleRow> rows, String? articleId) {
+  void _revealCurrent(List<Object> entries, String? articleId) {
     if (articleId == null || articleId.isEmpty) return;
     if (_revealedFor == articleId) return;
-    final index = rows.indexWhere((ArticleRow row) => row.id == articleId);
+    final index = entries.indexWhere(
+      (Object entry) => entry is ArticleRow && entry.id == articleId,
+    );
     // 搜出来的列表里没有这一篇（或者列表还没到）就先不动，等下次 build 再试。
     if (index < 0) return;
     _revealedFor = articleId;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      _revealAt(articleId, index, 0);
+      _revealAt(articleId, index, entries, 0);
     });
   }
 
-  /// 把第 [index] 行滚进可视区；那一行还没建出来就先按估算位置跳过去。
+  /// 把第 [index] 项滚进可视区；那一项还没建出来就先按估算位置跳过去。
   ///
   /// 为什么不能一次 `ensureVisible` 就完事：`ListView.builder` 只建可视区附近的行，
   /// 「本篇」在第 40 篇时它的 Element 根本不存在，拿不到 context。于是先按
-  /// [_tileExtent] 估算偏移 `jumpTo` 过去，等这一帧建出目标行、下一帧再精确对齐。
-  /// 只重试 [_revealTries] 轮，不是轮询。
-  void _revealAt(String articleId, int index, int attempt) {
+  /// 标题 [_groupHeaderExtent] / 文章 [_tileExtent] 估算偏移 `jumpTo` 过去，
+  /// 等这一帧建出目标行、下一帧再精确对齐。只重试 [_revealTries] 轮，不是轮询。
+  void _revealAt(
+    String articleId,
+    int index,
+    List<Object> entries,
+    int attempt,
+  ) {
     if (!mounted) return;
     final target = _tileKeys[articleId]?.currentContext;
     if (target != null) {
@@ -115,20 +140,53 @@ class _ArticlesPageState extends State<ArticlesPage> {
         break;
       }
     }
+    var before = 0.0;
+    for (var i = 0; i < index && i < entries.length; i++) {
+      before += entries[i] is _GroupHeader ? _groupHeaderExtent : _tileExtent;
+    }
+    final own = index < entries.length && entries[index] is _GroupHeader
+        ? _groupHeaderExtent
+        : _tileExtent;
     final position = _scroll.position;
-    final center = index * _tileExtent + _tileExtent / 2 - position.viewportDimension / 2;
+    final center = before + own / 2 - position.viewportDimension / 2;
     final offset = center.clamp(0.0, position.maxScrollExtent);
     if ((offset - position.pixels).abs() < 1) {
       // 跳不动了（已经到底/到顶）说明这一行就在附近，再等一帧看有没有建出来。
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        _revealAt(articleId, index, attempt + 1);
+        _revealAt(articleId, index, entries, attempt + 1);
       });
       return;
     }
     _scroll.jumpTo(offset);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      _revealAt(articleId, index, attempt + 1);
+      _revealAt(articleId, index, entries, attempt + 1);
     });
+  }
+
+  /// 把分组摊平成可滚的条目：标题行 + （展开时）文章行。
+  ///
+  /// 摊平后再交给 `ListView.builder`，上千篇也只建可视区附近的行。
+  /// 搜索时强制所有分组展开（与 Web 选择器同口径）。
+  List<Object> _entriesOf(
+    List<(String, List<ArticleRow>)> groups, {
+    required bool searching,
+  }) {
+    final entries = <Object>[];
+    for (final group in groups) {
+      final name = group.$1;
+      final list = group.$2;
+      final collapsible = name != singleArticleGroup;
+      final expanded =
+          !collapsible || searching || !_closedGroups.contains(name);
+      entries.add(_GroupHeader(
+        name: name,
+        count: list.length,
+        expanded: expanded,
+        collapsible: collapsible,
+      ));
+      if (expanded) entries.addAll(list);
+    }
+    return entries;
   }
 
   @override
@@ -137,7 +195,11 @@ class _ArticlesPageState extends State<ArticlesPage> {
     final cur = context.watch<CurrentArticleViewModel>();
     final theme = Theme.of(context);
     final rows = articleSearchMatches(vm.articles, _query.text);
-    _revealCurrent(rows, cur.articleId);
+    final groups = groupSavedArticles(rows);
+    final searching = _query.text.trim().isNotEmpty;
+    _expandGroupOf(groups, cur.articleId);
+    final entries = _entriesOf(groups, searching: searching);
+    _revealCurrent(entries, cur.articleId);
     return Scaffold(
       appBar: AppBar(
         title: Row(
@@ -202,20 +264,37 @@ class _ArticlesPageState extends State<ArticlesPage> {
                     ? _NoMatch(query: _query.text.trim())
                     : ListView.builder(
                         controller: _scroll,
-                        itemCount: rows.length,
-                        itemBuilder: (context, i) => _ArticleTile(
-                          key: _tileKeys.putIfAbsent(
-                            rows[i].id,
-                            () => GlobalKey(),
-                          ),
-                          row: rows[i],
-                          // 生词数按词库的按篇条目算：payload 里的 sentences[].vocab
-                          // 在 Web 导出的备份里全是空的，照它数会显示 0（用户实测）。
-                          wordCount: articleVocabCount(vm.library, rows[i].id),
-                          current: rows[i].id == cur.articleId,
-                          onOpen: () => _open(context, rows[i].id),
-                          onRemove: () => _remove(context, rows[i].id),
-                        ),
+                        itemCount: entries.length,
+                        itemBuilder: (context, i) {
+                          final entry = entries[i];
+                          if (entry is _GroupHeader) {
+                            return _GroupHeaderTile(
+                              key: ValueKey('article-group-${entry.name}'),
+                              header: entry,
+                              onToggle: entry.collapsible
+                                  ? () => setState(() {
+                                        if (!_closedGroups.remove(entry.name)) {
+                                          _closedGroups.add(entry.name);
+                                        }
+                                      })
+                                  : null,
+                            );
+                          }
+                          final row = entry as ArticleRow;
+                          return _ArticleTile(
+                            key: _tileKeys.putIfAbsent(
+                              row.id,
+                              () => GlobalKey(),
+                            ),
+                            row: row,
+                            // 生词数按词库的按篇条目算：payload 里的 sentences[].vocab
+                            // 在 Web 导出的备份里全是空的，照它数会显示 0（用户实测）。
+                            wordCount: articleVocabCount(vm.library, row.id),
+                            current: row.id == cur.articleId,
+                            onOpen: () => _open(context, row.id),
+                            onRemove: () => _remove(context, row.id),
+                          );
+                        },
                       ),
           ),
         ],
@@ -296,6 +375,76 @@ class _ArticlesPageState extends State<ArticlesPage> {
     if (!context.mounted) return;
     await cur.refresh();
     await vm.loadArticles();
+  }
+}
+
+/// 分组标题的展示数据（摊平列表用）。
+class _GroupHeader {
+  const _GroupHeader({
+    required this.name,
+    required this.count,
+    required this.expanded,
+    required this.collapsible,
+  });
+
+  final String name;
+  final int count;
+  final bool expanded;
+  final bool collapsible;
+}
+
+/// 书分组标题行：`📖 <书名>（N）` / `单篇（N）`，可点收起 / 展开。
+class _GroupHeaderTile extends StatelessWidget {
+  const _GroupHeaderTile({
+    super.key,
+    required this.header,
+    this.onToggle,
+  });
+
+  final _GroupHeader header;
+  final VoidCallback? onToggle;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final label = header.name == singleArticleGroup
+        ? '${header.name}（${header.count}）'
+        : '📖 ${header.name}（${header.count}）';
+    return Material(
+      color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.5),
+      child: InkWell(
+        onTap: onToggle,
+        child: SizedBox(
+          height: _ArticlesPageState._groupHeaderExtent,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Row(
+              children: [
+                if (header.collapsible) ...[
+                  Icon(
+                    header.expanded ? Icons.expand_more : Icons.chevron_right,
+                    size: 20,
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                  const SizedBox(width: 4),
+                ],
+                Expanded(
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.labelLarge?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
   }
 }
 

@@ -98,6 +98,84 @@ void main() {
     expect(find.text('Beta story'), findsOneWidget);
   });
 
+  testWidgets('文章按书分组：书名排序、可收起、搜索时全展开，单篇固定展开',
+      (tester) async {
+    smokeUseTallScreen(tester);
+    final db = await smokeOpenDb(tester);
+    await tester.runAsync(() async {
+      final svc = ArticleImportService(ArticleRepository(db));
+      await svc.createFromText(
+        raw: 'Alpha one.',
+        title: 'Alpha 1',
+        book: 'Book A',
+        now: DateTime.utc(2026, 10, 1),
+      );
+      await svc.createFromText(
+        raw: 'Alpha two.',
+        title: 'Alpha 2',
+        book: 'Book A',
+        now: DateTime.utc(2026, 10, 2),
+      );
+      await svc.createFromText(
+        raw: 'Zeta one.',
+        title: 'Zeta 1',
+        book: 'Book Z',
+        now: DateTime.utc(2026, 10, 1),
+      );
+      await svc.createFromText(
+        raw: 'Loose one.',
+        title: 'Loose 1',
+        now: DateTime.utc(2026, 10, 1),
+      );
+    });
+
+    await smokePump(tester, smokeApp(db, const ArticlesPage()));
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 60)),
+    );
+    await tester.pump();
+
+    expect(find.text('📖 Book A（2）'), findsOneWidget);
+    expect(find.text('📖 Book Z（1）'), findsOneWidget);
+    expect(find.text('单篇（1）'), findsOneWidget);
+    expect(
+      tester.getTopLeft(find.text('📖 Book A（2）')).dy,
+      lessThan(tester.getTopLeft(find.text('📖 Book Z（1）')).dy),
+    );
+    expect(
+      tester.getTopLeft(find.text('📖 Book Z（1）')).dy,
+      lessThan(tester.getTopLeft(find.text('单篇（1）')).dy),
+    );
+
+    await tester.tap(find.byKey(const ValueKey('article-group-Book A')));
+    await tester.pump();
+    expect(find.text('Alpha 1'), findsNothing);
+    expect(find.text('Alpha 2'), findsNothing);
+    expect(find.text('Zeta 1'), findsOneWidget);
+
+    // 单篇固定展开。
+    await tester.tap(find.byKey(const ValueKey('article-group-单篇')));
+    await tester.pump();
+    expect(find.text('Loose 1'), findsOneWidget);
+
+    // 搜索强制展开被收起的分组。
+    await tester.tap(find.byKey(const ValueKey('articles-search-toggle')));
+    await tester.pump();
+    await tester.enterText(find.byType(TextField), 'Alpha');
+    await tester.pump();
+    expect(find.text('Alpha 1'), findsOneWidget);
+    expect(find.text('Alpha 2'), findsOneWidget);
+    expect(find.text('Zeta 1'), findsNothing);
+
+    // 清空搜索后恢复原来的收起状态。
+    await tester.enterText(find.byType(TextField), '');
+    await tester.pump();
+    expect(find.text('Alpha 1'), findsNothing);
+    expect(find.text('Zeta 1'), findsOneWidget);
+
+    await smokeFinish(tester);
+  });
+
   testWidgets('列表里的「N 个生词」按词库的按篇条目算，不看 payload', (tester) async {
     smokeUseTallScreen(tester);
     final db = await smokeOpenDb(tester);
@@ -151,20 +229,20 @@ void main() {
     await tester.runAsync(() async {
       final svc = ArticleImportService(ArticleRepository(db));
       final base = DateTime.utc(2026, 11, 1, 9);
-      // 列表按 updated_at 倒序，所以 i 越大排越前；「最早那篇」（i = 0）
-      // 会沉到列表末尾，正好是需要滚才能看到的位置。
+      // 分组目录按建立时间从旧到新（对齐 Web `articleOrder`）：i 越大排越后，
+      // 「最新那篇」（i = total - 1）在列表末尾，正好是需要滚才能看到的位置。
       for (var i = 0; i < total; i++) {
         final article = await svc.createFromText(
           raw: 'Sentence number $i runs.',
           title: 'Article ${i.toString().padLeft(2, '0')}',
           now: base.add(Duration(minutes: i)),
         );
-        if (i == 0) targetId = article!.id;
+        if (i == total - 1) targetId = article!.id;
       }
     });
 
     final app = smokeApp(db, const ArticlesPage());
-    // 进来之前「本篇」就已经是最早那篇（在别处选过），列表要自己滚过去。
+    // 进来之前「本篇」就已经是最新那篇（在别处选过），列表要自己滚过去。
     await tester.runAsync(() => smokeCurrent.select(targetId));
     await smokePump(tester, app);
     await tester.runAsync(
@@ -183,9 +261,9 @@ void main() {
     expect(controller!.offset, greaterThan(0), reason: '没滚就是没定位');
 
     // 目标那行真的进了视口，不是只滚了个大概位置。
-    expect(find.text('Article 00'), findsOneWidget);
+    expect(find.text('Article 59'), findsOneWidget);
     final viewport = tester.getRect(find.byType(ListView));
-    final row = tester.getRect(find.text('Article 00'));
+    final row = tester.getRect(find.text('Article 59'));
     expect(row.top, greaterThanOrEqualTo(viewport.top - 1));
     expect(row.bottom, lessThanOrEqualTo(viewport.bottom + 1));
 

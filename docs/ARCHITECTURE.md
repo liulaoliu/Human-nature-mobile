@@ -73,6 +73,20 @@ URL query 驱动面板（`?p=write&wv=history`）、sticky 吸顶/吸底、hover
 
 **不要照抄 React 组件树**。先想「手机上这件事应该怎么做」，再写 Flutter。
 
+### 精读文章列表按书分组（对齐 Web `articleOrder`）
+
+文章多了（比如整期 Economist 备份上千篇）不能摊成一个平列表：
+
+- `lib/core/article_order.dart` 逐函数移植 Web `src/core/articleOrder.ts`：
+  按 `book` 分组（空 / 无书归「单篇」），组名排序把「单篇」固定最后，
+  组内按 `createdAt ?? updatedAt` 从旧到新 → 标题 → id（目录顺序不随 `updatedAt` 漂）。
+- 列表行模型 `ArticleRow` 在 `lib/models/article_row.dart`（`article_repository.dart` 继续
+  转出兼容旧引用），core 才能在不反向依赖 data 的前提下做分组。
+- `lib/views/articles_page.dart` 与 `lib/views/article_picker.dart` 都把分组摊平成
+  `ListView.builder` 条目（标题行 + 展开的文章行）：书分组可收起 / 展开，标题显示
+  `📖 <书名>（N）`，`单篇（N）` 固定展开；搜索时强制展开所有分组；
+  列表页定位「本篇」前先展开它所在分组。
+
 ### 大块文字要「景深」时，用逐行仿射，别用透视 `Transform`
 
 许可爬行页（`lib/views/license_crawl_page.dart`）要把字幕画成从近处一路缩向消失点的

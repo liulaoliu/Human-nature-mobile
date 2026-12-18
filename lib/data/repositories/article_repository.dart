@@ -17,33 +17,14 @@ import 'package:sqflite/sqflite.dart';
 
 import '../../core/article_json.dart';
 import '../../core/backup_parse.dart';
+import '../../models/article_row.dart';
 import '../../models/document.dart';
 import '../db/migrations.dart';
 import '../db/projections.dart';
 import '../db/sql_util.dart';
 
-/// 列表页要的一行（不解 payload 全文，省内存）。
-class ArticleRow {
-  const ArticleRow({
-    required this.id,
-    required this.title,
-    required this.updatedAt,
-    this.book,
-    this.sourceKey,
-    this.createdAt,
-    this.sentenceCount = 0,
-    this.wordCount = 0,
-  });
-
-  final String id;
-  final String title;
-  final String? book;
-  final String? sourceKey;
-  final String updatedAt;
-  final String? createdAt;
-  final int sentenceCount;
-  final int wordCount;
-}
+// 兼容旧引用：`ArticleRow` 已挪到 `lib/models/article_row.dart`（core 分组逻辑要读它）。
+export '../../models/article_row.dart' show ArticleRow;
 
 /// 文章读写。
 class ArticleRepository {
