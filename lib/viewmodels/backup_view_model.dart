@@ -57,16 +57,24 @@ class BackupViewModel extends ChangeNotifier {
   ///
   /// 坏数据只计数不中断 —— 但要说到明处：`notice` 里带上「跳过 N 条」，
   /// 用户才知道那份文件不是完美的。
-  Future<BackupImportResult?> replace(String text) =>
-      _run(text, (String raw) => _service.replace(raw), isMerge: false);
+  Future<BackupImportResult?> replace(String text) {
+    final prepared = identical(_previewText, text) ? _preview : null;
+    _clearPreview();
+    return _run(
+      () => _service.replace(text, prepared: prepared),
+      isMerge: false,
+    );
+  }
 
   /// 合并导入（词库互补、记录累加、同一份文件只合并一次）。
-  Future<BackupImportResult?> merge(String text) =>
-      _run(text, (String raw) => _service.merge(raw), isMerge: true);
+  Future<BackupImportResult?> merge(String text) {
+    final prepared = identical(_previewText, text) ? _preview : null;
+    _clearPreview();
+    return _run(() => _service.merge(text, prepared: prepared), isMerge: true);
+  }
 
   Future<BackupImportResult?> _run(
-    String text,
-    Future<BackupImportResult> Function(String raw) run, {
+    Future<BackupImportResult> Function() run, {
     required bool isMerge,
   }) async {
     if (_busy) return null;
@@ -75,7 +83,7 @@ class BackupViewModel extends ChangeNotifier {
     _notice = '';
     notifyListeners();
     try {
-      final result = await run(text);
+      final result = await run();
       _lastImport = result;
       _notice = isMerge ? '合并完成：${result.summary}' : '导入完成：${result.summary}';
       return result;
@@ -92,12 +100,26 @@ class BackupViewModel extends ChangeNotifier {
   }
 
   /// 只解析、不落库：给界面「先看看这份文件是什么」用。
+  ///
+  /// 解析结果留着给紧接着的 [replace] / [merge] 复用，同一份文本不再解析第二遍。
   ParsedBackup? peek(String text) {
     try {
-      return _service.parse(text);
+      final prepared = _service.prepare(text);
+      _preview = prepared;
+      _previewText = text;
+      return prepared.parsed;
     } catch (_) {
+      _clearPreview();
       return null;
     }
+  }
+
+  PreparedBackup? _preview;
+  String? _previewText;
+
+  void _clearPreview() {
+    _preview = null;
+    _previewText = null;
   }
 
   void clearNotice() {

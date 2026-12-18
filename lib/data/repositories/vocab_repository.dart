@@ -26,7 +26,6 @@
 library;
 
 import 'dart:async';
-import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:sqflite/sqflite.dart';
@@ -63,7 +62,11 @@ class VocabConflict implements Exception {
 
 /// 刚读到的那一版词库。
 class LoadedVocab {
-  const LoadedVocab({required this.json, required this.updatedAt, required this.count});
+  const LoadedVocab({
+    required this.json,
+    required this.updatedAt,
+    required this.count,
+  });
 
   /// 原始 JSON 文本（不做二次序列化；`GET /vocab` 那类场景直接发）。
   final String json;
@@ -171,7 +174,11 @@ class VocabRepository {
     if (ref == null) return null;
     final rows = await readVocabRows(_db);
     if (rows != null) {
-      return LoadedVocab(json: encodeVocabRows(rows), updatedAt: ref.at, count: ref.count);
+      return LoadedVocab(
+        json: encodeVocabRows(rows),
+        updatedAt: ref.at,
+        count: ref.count,
+      );
     }
     final raw = await _payloadOf(_db);
     if (raw == null) return null;
@@ -236,7 +243,9 @@ class VocabRepository {
       final cur = await _selectPrevMeta(t);
       // 拼 payload 这两百毫秒里用户又评了几张：那版等下一次追。
       if (cur == null || cur.updatedAt != ref.at) return;
-      await t.rawUpdate('UPDATE vocab SET payload = ? WHERE id = 1', <Object?>[packed]);
+      await t.rawUpdate('UPDATE vocab SET payload = ? WHERE id = 1', <Object?>[
+        packed,
+      ]);
       await t.rawInsert(
         'INSERT OR REPLACE INTO vocab_snapshots (at, payload, item_count) VALUES (?, ?, ?)',
         <Object?>[await _nextSnapshotAt(t), packed, cur.count],
@@ -337,7 +346,9 @@ class VocabRepository {
       final after = library.items;
       final limit = count < before.length ? count : before.length;
       for (var i = 0; i < limit; i++) {
-        if (i < after.length && identical(before[i], after[i])) reuseIndexes.add(i);
+        if (i < after.length && identical(before[i], after[i])) {
+          reuseIndexes.add(i);
+        }
       }
     }
 
@@ -364,9 +375,7 @@ class VocabRepository {
       for (var i = 0; i < count; i++) {
         final item = library.items[i];
         items.add(
-          reuseIndexes.contains(i)
-              ? item
-              : stripItemSentenceTexts(item, texts),
+          reuseIndexes.contains(i) ? item : stripItemSentenceTexts(item, texts),
         );
       }
       compacted = library.copyWith(items: items, sentenceTexts: texts);
@@ -382,7 +391,9 @@ class VocabRepository {
       reuseExtras: prevRows != null && extrasSame,
     );
 
-    if (prevRows != null && prev != null && vocabRowsUnchanged(prevRows, rows)) {
+    if (prevRows != null &&
+        prev != null &&
+        vocabRowsUnchanged(prevRows, rows)) {
       // 内容一个字都没变：不写盘，版本号也不动（与 Web 版同语义）。
       _remember(library, prev.updatedAt, rows: rows);
       return SavedVocab(
@@ -425,11 +436,27 @@ class VocabRepository {
       // 派生表（`words` / `word_*`）只服务查询：能定位到「哪几条变了」就只补
       // 那几条（单条 0.6ms），定位不到（条数变了、没有上一版行）才整表重建。
       if (cur == null || cur.count != count || reuseIndexes == null) {
-        await rebuildVocabProjection(t, parsePayload(encodeVocabRows(rows)));
+        await rebuildVocabProjectionFromRows(t, rows);
       } else {
+        final changed = <int>{};
         for (var i = 0; i < count; i++) {
           if (reuseIndexes.contains(i)) continue;
-          await writeVocabItemProjection(t, jsonDecode(rows.itemDocs[i]), i);
+          // 新解析出来的同内容备份：对象引用不同会全部判成「变了」，但 doc
+          // 字符串相同 → 投影也没变，不必重写。
+          if (prevRows != null &&
+              i < prevRows.itemDocs.length &&
+              rows.itemDocs[i] == prevRows.itemDocs[i]) {
+            continue;
+          }
+          changed.add(i);
+        }
+        if (changed.isNotEmpty) {
+          await writeVocabItemProjectionsFromRows(
+            t,
+            rows,
+            changed,
+            previous: prevRows,
+          );
         }
       }
 
@@ -473,6 +500,25 @@ class VocabRepository {
     }
   }
 
+  /// 整份覆盖写（备份「覆盖导入」用）：不读旧词库，只带版本号重试。
+  ///
+  /// 与 `mergeAndSave((_) => library)` 相同的写锁重试语义，但覆盖导入根本不用
+  /// 旧词库 —— 旧实现在冲突前先把上一份万词库完整读出来解析一遍再丢弃，
+  /// 手机上白花好几秒。这里只查 `updated_at` 版本号当令牌。
+  Future<SavedVocab> replaceAll(
+    VocabLibrary library, {
+    int maxAttempts = 3,
+  }) async {
+    for (var attempt = 1; ; attempt++) {
+      final base = (await meta())?.at;
+      try {
+        return await save(library, baseUpdatedAt: base);
+      } on VocabConflict {
+        if (attempt >= maxAttempts) rethrow;
+      }
+    }
+  }
+
   /// 首次从备份/浏览器迁上来时用：**只有库里还没有词库才写**。
   ///
   /// 放在一个写事务里检查，两个入口同时迁移也不会互相覆盖。
@@ -507,7 +553,7 @@ class VocabRepository {
       );
       await syncVocabRows(t, rows);
       await writeVocabSyncedAt(t, at);
-      await rebuildVocabProjection(t, parsePayload(payload));
+      await rebuildVocabProjectionFromRows(t, rows);
       _remember(compacted, at, rows: rows);
       return (migrated: true, value: compacted);
     });
@@ -558,8 +604,10 @@ class VocabRepository {
     if (now.compareTo(prevAt) > 0) return now;
     final prevMs = DateTime.tryParse(prevAt)?.millisecondsSinceEpoch;
     if (prevMs == null) return now;
-    return DateTime.fromMillisecondsSinceEpoch(prevMs + 1, isUtc: true)
-        .toIso8601String();
+    return DateTime.fromMillisecondsSinceEpoch(
+      prevMs + 1,
+      isUtc: true,
+    ).toIso8601String();
   }
 
   /// 同一毫秒内连续保存时快照主键也要唯一，否则会覆盖上一版。
@@ -573,8 +621,10 @@ class VocabRepository {
       if (hit.isEmpty) return at;
       final ms = DateTime.tryParse(at)?.millisecondsSinceEpoch;
       if (ms == null) break;
-      at = DateTime.fromMillisecondsSinceEpoch(ms + 1, isUtc: true)
-          .toIso8601String();
+      at = DateTime.fromMillisecondsSinceEpoch(
+        ms + 1,
+        isUtc: true,
+      ).toIso8601String();
     }
     return '$at:${DateTime.now().microsecondsSinceEpoch}';
   }

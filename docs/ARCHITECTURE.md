@@ -260,6 +260,25 @@ PC（Web 版）点「导出备份」→ economist-backup-2026-11-08.json
 返回的 `dropped > 0` 必须在界面上提示（`lib/core/backup_parse.dart` 是它的 Dart 版）。
 不许 `jsonDecode` 之后直接当强类型用 —— 一条缺 `lemma` 的词条就能把整库弄坏。
 
+### 大备份导入：按批落库 + 解析复用
+
+整份 Economist 备份（约 84MB，1,182 篇 / 15,082 词）逐篇 `save`、逐词写投影时，
+真机上每行一次平台通道往返会拖到几十秒。现在的口径：
+
+- **解析只做一遍**：`BackupService.prepare(text)` 一次 `jsonDecode` + `parseBackupPayload` +
+  「有没有学习记录键」并返回 `PreparedBackup`；`BackupViewModel.peek` 缓存它，紧接同一份
+  字符串的 `replace` / `merge` 直接传 `prepared`，不再解析第二遍。
+- **词库覆盖不读旧库**：`VocabRepository.replaceAll` 只拿 `meta().at` 当乐观锁令牌再
+  `save(baseUpdatedAt:)`（冲突重试），语义同 `mergeAndSave((_) => library)`，但省掉覆盖前先
+  加载解析旧万词库。
+- **落库批量化**：`ArticleRepository.saveAll`（事务外序列化 / gzip、400 id 一块查 `created_at`、
+  事务内 50 篇一个 batch）/ `loadByIds`；`LearningRepository.writeAll` 的 16 段在「先清后插」后
+  合进一个 batch；投影层 `queueArticleProjection` / `rebuildVocabProjectionFromRows` /
+  `writeVocabItemProjectionsFromRows` 同理。
+- **逐条语义不丢**：`saveAll` 保留每篇 `createdAt` 回退（`article.createdAt → 库里原值 → updatedAt`），
+  同 id 重复出现按列表顺序处理；`replaceAll` 保持乐观锁重试；`writeVocabItemProjectionsFromRows`
+  在同下标换词条 id 时连旧 `words` 派生行一起删，不留孤儿。
+
 文章还可以单独走**文章包**（`format: 'xueba-article-package'`，一篇一个文件），
 手机上「导入文章包」只做合并，不做覆盖（覆盖会把词库清成只剩这一篇）。
 

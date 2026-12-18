@@ -23,17 +23,16 @@ Sentence _sentence({
   String? translation,
   List<SentenceLanguage>? languages,
   ReviewState reviewState = defaultReviewState,
-}) =>
-    Sentence(
-      id: id,
-      paraId: paraId,
-      text: text,
-      vocab: vocab,
-      tags: tags,
-      translation: translation,
-      languages: languages,
-      reviewState: reviewState,
-    );
+}) => Sentence(
+  id: id,
+  paraId: paraId,
+  text: text,
+  vocab: vocab,
+  tags: tags,
+  translation: translation,
+  languages: languages,
+  reviewState: reviewState,
+);
 
 SavedArticle _article({
   String id = 'saved:1',
@@ -45,22 +44,29 @@ SavedArticle _article({
   String updatedAt = '2026-11-01T00:00:00.000Z',
   List<Sentence>? sentences,
   List<Paragraph>? paragraphs,
-}) =>
-    SavedArticle(
-      id: id,
-      title: title,
-      text: 'Global growth is slowing.',
-      book: book,
-      sourceKey: sourceKey,
-      origin: origin,
-      createdAt: createdAt,
-      updatedAt: updatedAt,
-      sentences: sentences ?? <Sentence>[_sentence()],
-      paragraphs: paragraphs ??
-          const [Paragraph(id: 'p1', sentenceIds: <String>['s1'])],
-    );
+}) => SavedArticle(
+  id: id,
+  title: title,
+  text: 'Global growth is slowing.',
+  book: book,
+  sourceKey: sourceKey,
+  origin: origin,
+  createdAt: createdAt,
+  updatedAt: updatedAt,
+  sentences: sentences ?? <Sentence>[_sentence()],
+  paragraphs:
+      paragraphs ??
+      const [
+        Paragraph(id: 'p1', sentenceIds: <String>['s1']),
+      ],
+);
 
-Future<int> _count(Database db, String table, [String? where, List<Object?>? args]) async {
+Future<int> _count(
+  Database db,
+  String table, [
+  String? where,
+  List<Object?>? args,
+]) async {
   final rows = await db.rawQuery(
     'SELECT COUNT(*) AS n FROM $table${where == null ? '' : ' WHERE $where'}',
     args,
@@ -107,8 +113,12 @@ void main() {
     });
 
     test('列表只读列，不读 payload', () async {
-      await repo.save(_article(id: 'a', title: '甲', book: 'B1', sourceKey: 'k1'));
-      await repo.save(_article(id: 'b', title: '乙', updatedAt: '2026-11-02T00:00:00.000Z'));
+      await repo.save(
+        _article(id: 'a', title: '甲', book: 'B1', sourceKey: 'k1'),
+      );
+      await repo.save(
+        _article(id: 'b', title: '乙', updatedAt: '2026-11-02T00:00:00.000Z'),
+      );
       final rows = await repo.list();
       expect(rows.map((r) => r.id), ['b', 'a']); // updated_at DESC
       expect(rows.last.book, 'B1');
@@ -148,35 +158,45 @@ void main() {
 
     test('createdAt 第一次落盘就定下来，之后再存不会被刷新', () async {
       await repo.save(_article(createdAt: '2026-01-01T00:00:00.000Z'));
-      expect((await repo.meta('saved:1'))!.createdAt,
-          '2026-01-01T00:00:00.000Z');
+      expect(
+        (await repo.meta('saved:1'))!.createdAt,
+        '2026-01-01T00:00:00.000Z',
+      );
 
       // 第二次保存没带 createdAt（编辑场景），列上还是原来的。
       await repo.save(_article(updatedAt: '2026-11-02T00:00:00.000Z'));
-      expect((await repo.meta('saved:1'))!.createdAt,
-          '2026-01-01T00:00:00.000Z');
+      expect(
+        (await repo.meta('saved:1'))!.createdAt,
+        '2026-01-01T00:00:00.000Z',
+      );
       // 读出来的篇对象也带上这个值。
-      expect((await repo.load('saved:1'))!.createdAt,
-          '2026-01-01T00:00:00.000Z');
+      expect(
+        (await repo.load('saved:1'))!.createdAt,
+        '2026-01-01T00:00:00.000Z',
+      );
     });
 
     test('第一次就没有 createdAt 时退回 updatedAt', () async {
       await repo.save(_article(updatedAt: '2026-11-01T00:00:00.000Z'));
-      expect((await repo.meta('saved:1'))!.createdAt,
-          '2026-11-01T00:00:00.000Z');
+      expect(
+        (await repo.meta('saved:1'))!.createdAt,
+        '2026-11-01T00:00:00.000Z',
+      );
     });
 
     test('sentence_count 与 word_count 按内容算', () async {
-      await repo.save(_article(
-        sentences: [
-          _sentence(vocab: const ['global', 'growth']),
-          _sentence(id: 's2', vocab: const ['growth', 'policymakers']),
-          _sentence(id: 's3', vocab: const ['global']),
-        ],
-        paragraphs: const [
-          Paragraph(id: 'p1', sentenceIds: <String>['s1', 's2', 's3']),
-        ],
-      ));
+      await repo.save(
+        _article(
+          sentences: [
+            _sentence(vocab: const ['global', 'growth']),
+            _sentence(id: 's2', vocab: const ['growth', 'policymakers']),
+            _sentence(id: 's3', vocab: const ['global']),
+          ],
+          paragraphs: const [
+            Paragraph(id: 'p1', sentenceIds: <String>['s1', 's2', 's3']),
+          ],
+        ),
+      );
       final meta = await repo.meta('saved:1');
       expect(meta!.sentenceCount, 3);
       expect(meta.wordCount, 3); // 去重后 global / growth / policymakers
@@ -192,32 +212,137 @@ void main() {
     });
   });
 
+  group('ArticleRepository 批量读写', () {
+    test('saveAll 一次落多篇，主表 / 投影 / 计数都对', () async {
+      await repo.saveAll(<SavedArticle>[
+        _article(
+          id: 'a',
+          title: '甲',
+          book: 'B1',
+          updatedAt: '2026-11-01T00:00:00.000Z',
+          sentences: [
+            _sentence(
+              id: 's1',
+              vocab: const ['global', 'growth'],
+              translation: '全球增长正在放缓。',
+            ),
+            _sentence(id: 's2', vocab: const ['growth']),
+          ],
+          paragraphs: const [
+            Paragraph(id: 'p1', sentenceIds: <String>['s1', 's2']),
+          ],
+        ),
+        _article(id: 'b', title: '乙', updatedAt: '2026-11-02T00:00:00.000Z'),
+        _article(
+          id: 'c',
+          title: '丙',
+          createdAt: '2026-10-01T00:00:00.000Z',
+          updatedAt: '2026-11-03T00:00:00.000Z',
+        ),
+      ]);
+
+      expect(await repo.count(), 3);
+      expect((await repo.list()).map((r) => r.id), ['c', 'b', 'a']);
+      expect((await repo.meta('a'))!.sentenceCount, 2);
+      expect((await repo.meta('a'))!.wordCount, 2);
+      expect(await _count(db, 'article_sentences'), 4);
+      expect(await _count(db, 'article_sentence_vocab'), 3);
+      expect(await _count(db, 'article_paragraphs'), 3);
+      expect((await repo.load('a'))!.sentences.first.translation, '全球增长正在放缓。');
+      // 没有 createdAt 的新篇退回 updatedAt；带了的照用。
+      expect((await repo.meta('a'))!.createdAt, '2026-11-01T00:00:00.000Z');
+      expect((await repo.meta('c'))!.createdAt, '2026-10-01T00:00:00.000Z');
+    });
+
+    test('saveAll 覆盖已有篇：保留旧 createdAt、旧投影不累加', () async {
+      await repo.save(
+        _article(
+          id: 'a',
+          createdAt: '2026-01-01T00:00:00.000Z',
+          updatedAt: '2026-11-01T00:00:00.000Z',
+        ),
+      );
+      await repo.saveAll(<SavedArticle>[
+        _article(
+          id: 'a',
+          updatedAt: '2026-11-02T00:00:00.000Z',
+          sentences: [
+            _sentence(id: 's1', vocab: const ['global']),
+            _sentence(id: 's2', vocab: const ['growth']),
+            _sentence(id: 's3', vocab: const ['slow']),
+          ],
+          paragraphs: const [
+            Paragraph(id: 'p1', sentenceIds: <String>['s1', 's2', 's3']),
+          ],
+        ),
+      ]);
+
+      expect(await repo.count(), 1);
+      expect((await repo.meta('a'))!.createdAt, '2026-01-01T00:00:00.000Z');
+      expect((await repo.meta('a'))!.updatedAt, '2026-11-02T00:00:00.000Z');
+      expect((await repo.meta('a'))!.sentenceCount, 3);
+      expect(await _count(db, 'article_sentences'), 3);
+      expect(await _count(db, 'article_sentence_vocab'), 3);
+    });
+
+    test('saveAll 有空 id：先校验，整批一篇都不写', () async {
+      await expectLater(
+        repo.saveAll(<SavedArticle>[_article(id: 'ok'), _article(id: '  ')]),
+        throwsA(isA<ArgumentError>()),
+      );
+      expect(await repo.count(), 0);
+      expect(await _count(db, 'article_sentences'), 0);
+    });
+
+    test('loadByIds 批量取回，缺失 / 坏 payload 跳过', () async {
+      await repo.save(_article(id: 'a', createdAt: '2026-01-01T00:00:00.000Z'));
+      await repo.save(_article(id: 'b'));
+      await db.rawInsert(
+        'INSERT INTO articles (id, payload, title, updated_at) VALUES (?, ?, ?, ?)',
+        ['bad', 'not json', '坏', '2026-11-01T00:00:00.000Z'],
+      );
+
+      final loaded = await repo.loadByIds(<String>[
+        'a',
+        'b',
+        'bad',
+        'missing',
+        'a',
+      ]);
+      expect(loaded.keys, unorderedEquals(<String>['a', 'b']));
+      expect(loaded['a']!.createdAt, '2026-01-01T00:00:00.000Z');
+      expect(loaded['b']!.title, 'The Economist');
+    });
+  });
+
   group('ArticleRepository 派生表', () {
     test('保存时摊出段落 / 句子 / 词组 / 语言点', () async {
-      await repo.save(_article(
-        sentences: [
-          _sentence(
-            vocab: const ['global', 'growth'],
-            tags: const ['economy'],
-            translation: '全球增长正在放缓。',
-          ),
-          _sentence(
-            id: 's2',
-            text: 'Policymakers are worried.',
-            languages: const [
-              SentenceLanguage(
-                structure: '主系表',
-                grammar: '现在进行时',
-                idioms: <String>['be worried about'],
-                source: LanguageSource.manual,
-              ),
-            ],
-          ),
-        ],
-        paragraphs: const [
-          Paragraph(id: 'p1', sentenceIds: <String>['s1', 's2']),
-        ],
-      ));
+      await repo.save(
+        _article(
+          sentences: [
+            _sentence(
+              vocab: const ['global', 'growth'],
+              tags: const ['economy'],
+              translation: '全球增长正在放缓。',
+            ),
+            _sentence(
+              id: 's2',
+              text: 'Policymakers are worried.',
+              languages: const [
+                SentenceLanguage(
+                  structure: '主系表',
+                  grammar: '现在进行时',
+                  idioms: <String>['be worried about'],
+                  source: LanguageSource.manual,
+                ),
+              ],
+            ),
+          ],
+          paragraphs: const [
+            Paragraph(id: 'p1', sentenceIds: <String>['s1', 's2']),
+          ],
+        ),
+      );
 
       expect(await _count(db, 'article_paragraphs'), 1);
       expect(await _count(db, 'article_paragraph_sentences'), 2);
@@ -243,18 +368,26 @@ void main() {
     });
 
     test('内容少了派生行也跟着少', () async {
-      await repo.save(_article(
-        sentences: [
-          _sentence(vocab: const ['global']),
-          _sentence(id: 's2', vocab: const ['growth']),
-        ],
-        paragraphs: const [
-          Paragraph(id: 'p1', sentenceIds: <String>['s1', 's2']),
-        ],
-      ));
+      await repo.save(
+        _article(
+          sentences: [
+            _sentence(vocab: const ['global']),
+            _sentence(id: 's2', vocab: const ['growth']),
+          ],
+          paragraphs: const [
+            Paragraph(id: 'p1', sentenceIds: <String>['s1', 's2']),
+          ],
+        ),
+      );
       expect(await _count(db, 'article_sentence_vocab'), 2);
 
-      await repo.save(_article(sentences: [_sentence(vocab: const ['global'])]));
+      await repo.save(
+        _article(
+          sentences: [
+            _sentence(vocab: const ['global']),
+          ],
+        ),
+      );
       expect(await _count(db, 'article_sentence_vocab'), 1);
       expect(await _count(db, 'article_sentences'), 1);
     });
@@ -306,7 +439,8 @@ void main() {
     });
 
     test('老库里的明文 payload 也能读（迁移前写下的）', () async {
-      const json = '{"id":"old","title":"老文章","text":"","paragraphs":[],'
+      const json =
+          '{"id":"old","title":"老文章","text":"","paragraphs":[],'
           '"sentences":[],"updatedAt":"2026-01-01T00:00:00.000Z"}';
       await db.rawInsert(
         'INSERT INTO articles (id, payload, title, updated_at) VALUES (?, ?, ?, ?)',

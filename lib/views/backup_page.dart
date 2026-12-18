@@ -17,8 +17,7 @@ import '../viewmodels/backup_view_model.dart';
 /// 开发用的真数据样本：一份完整备份 JSON（约 33MB）。
 ///
 /// 只在 debug 包的「备份 → 导入内置样本」里读它。改数据就替换这个文件。
-const String sampleBackupAsset =
-    'assets/data/economist-backup-2026-11-10.json';
+const String sampleBackupAsset = 'assets/data/economist-backup-2026-11-10.json';
 
 /// 备份页：导出整库、覆盖导入、合并导入。
 ///
@@ -99,9 +98,9 @@ class _BackupPageState extends State<BackupPage> {
       );
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('文件写不出去：$e')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('文件写不出去：$e')));
     } finally {
       if (mounted) setState(() => _sharing = false);
     }
@@ -112,40 +111,43 @@ class _BackupPageState extends State<BackupPage> {
       dialogTitle: replace ? '选一份备份：整份替换' : '选一份备份：合并进来',
       type: FileType.custom,
       allowedExtensions: <String>['json'],
-      withData: true,
+      // 真备份 80MB+：有路径就读文件，别让选择器把整份字节再经内存传一遍。
+      // 某些平台只给内存字节（测试的假选择器也是），下面兜底认 bytes。
+      withData: false,
     );
     if (!mounted || picked == null || picked.files.isEmpty) return;
 
     final platformFile = picked.files.first;
     String? text;
     try {
+      final path = platformFile.path;
       final bytes = platformFile.bytes;
-      if (bytes != null) {
+      if (path != null) {
+        text = await File(path).readAsString();
+      } else if (bytes != null) {
         text = utf8.decode(bytes);
-      } else if (platformFile.path != null) {
-        text = await File(platformFile.path!).readAsString();
       }
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('这个文件读不出来：$e')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('这个文件读不出来：$e')));
       return;
     }
     if (!mounted) return;
     if (text == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('这个文件读不出来：既没有内容也没有路径')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('这个文件读不出来：既没有内容也没有路径')));
       return;
     }
 
     final parsed = vm.peek(text);
     if (!mounted) return;
     if (parsed == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('这不是本应用的备份文件')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('这不是本应用的备份文件')));
       return;
     }
     if (replace) {
@@ -168,17 +170,17 @@ class _BackupPageState extends State<BackupPage> {
       text = await rootBundle.loadString(sampleBackupAsset);
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('样本读不出来：$e')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('样本读不出来：$e')));
       return;
     }
     if (!mounted) return;
     final parsed = vm.peek(text);
     if (parsed == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('样本不是本应用的备份文件')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('样本不是本应用的备份文件')));
       return;
     }
     final ok = await _confirmReplace(parsed);
@@ -420,5 +422,3 @@ class _ResultCard extends StatelessWidget {
     );
   }
 }
-
-

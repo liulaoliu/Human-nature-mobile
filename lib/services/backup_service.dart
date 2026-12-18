@@ -27,6 +27,7 @@ import '../data/prefs_store.dart';
 import '../data/repositories/article_repository.dart';
 import '../data/repositories/learning_repository.dart';
 import '../data/repositories/vocab_repository.dart';
+import '../models/document.dart';
 import '../models/vocab.dart';
 
 /// 导出结果：JSON 文本 + 文件名 + 一句能念给用户的概况。
@@ -83,6 +84,17 @@ class BackupImportResult {
   }
 }
 
+/// 解析好的备份 + 覆盖导入需要的原始键存在标记。
+///
+/// 界面「先看看这份文件是什么」再落库时把这份结果传回 [BackupService.replace] /
+/// [BackupService.merge]，避免 84MB 备份被 `jsonDecode` + 校验两遍。
+class PreparedBackup {
+  const PreparedBackup({required this.parsed, required this.hasLearningKeys});
+
+  final ParsedBackup parsed;
+  final bool hasLearningKeys;
+}
+
 /// 备份编排。
 class BackupService {
   BackupService({
@@ -90,10 +102,10 @@ class BackupService {
     required VocabRepository vocab,
     required LearningRepository learning,
     PrefsStore? prefsStore,
-  })  : _articlesRepo = articles,
-        _vocabRepo = vocab,
-        _learningRepo = learning,
-        _store = prefsStore ?? PrefsStore.memory();
+  }) : _articlesRepo = articles,
+       _vocabRepo = vocab,
+       _learningRepo = learning,
+       _store = prefsStore ?? PrefsStore.memory();
 
   final ArticleRepository _articlesRepo;
   final VocabRepository _vocabRepo;
@@ -136,28 +148,41 @@ class BackupService {
     return parseBackupPayload(decoded);
   }
 
+  /// 解析一次并留下覆盖导入要用的标记（见 [replace]）。
+  PreparedBackup prepare(String text) {
+    final decoded = jsonDecode(text);
+    final parsed = parseBackupPayload(decoded);
+    return PreparedBackup(
+      parsed: parsed,
+      hasLearningKeys: _hasLearningKeys(decoded),
+    );
+  }
+
   /// 覆盖导入：整份替换。
   ///
   /// 词库为 null（空 / 全坏）时不覆盖现有词库；备份里根本没有学习记录键时
   /// 也不清空现有统计 —— 「没写」不等于「要清空」。
-  Future<BackupImportResult> replace(String text) async {
-    final decoded = jsonDecode(text);
-    final parsed = parseBackupPayload(decoded);
+  ///
+  /// 传 [prepared]（来自 [prepare]）可复用已经解析好的结果，少解一遍整份 JSON。
+  Future<BackupImportResult> replace(
+    String text, {
+    PreparedBackup? prepared,
+  }) async {
+    final prep = prepared ?? prepare(text);
+    final parsed = prep.parsed;
 
     final library = parsed.library;
     if (library != null) {
       // 覆盖导入本来就是要整份替换，所以 transform 直接返回备份里那份；
-      // 走 [VocabRepository.mergeAndSave] 是为了拿写锁并重试：解析这份文件
+      // 走 [VocabRepository.replaceAll] 是为了拿写锁并重试：解析这份文件
       // 要几秒，期间用户可能刚在背单词页判过一次分，带锁写能保证要么按顺序
       // 落盘、要么重来一次，而不是两个写入互相踩（33.3）。
-      await _vocabRepo.mergeAndSave((_) => library);
+      await _vocabRepo.replaceAll(library);
     }
 
-    for (final article in parsed.articles) {
-      await _articlesRepo.save(article);
-    }
+    await _articlesRepo.saveAll(parsed.articles);
 
-    if (_hasLearningKeys(decoded)) {
+    if (prep.hasLearningKeys) {
       await _learningRepo.writeAll(parsed.learning);
     }
 
@@ -175,7 +200,10 @@ class BackupService {
   }
 
   /// 合并导入：词库互补、记录累加、同一份文件只合并一次。
-  Future<BackupImportResult> merge(String text) async {
+  Future<BackupImportResult> merge(
+    String text, {
+    PreparedBackup? prepared,
+  }) async {
     final fingerprint = backupFingerprint(text);
     final ledger = _store.loadImportedBackups();
     if (hasImported(ledger, fingerprint)) {
@@ -187,8 +215,7 @@ class BackupService {
       );
     }
 
-    final decoded = jsonDecode(text);
-    final parsed = parseBackupPayload(decoded);
+    final parsed = (prepared ?? prepare(text)).parsed;
 
     // ① 词库：先合并落盘。这一步失败不能记账（下面才 rememberImport）。
     final incomingLibrary = parsed.library;
@@ -201,8 +228,12 @@ class BackupService {
     }
 
     // ② 文章：正文按 updatedAt 取较新那侧，金句课两边取并集（33.6）。
+    final existingById = await _articlesRepo.loadByIds(
+      parsed.articles.map((a) => a.id),
+    );
+    final toSave = <SavedArticle>[];
     for (final incoming in parsed.articles) {
-      final existing = await _articlesRepo.load(incoming.id);
+      final existing = existingById[incoming.id];
       // 本机这篇在本机被改过（更新的 updatedAt）时不能被旧备份盖回去：
       // 「合并」是把另一台机器的数据并过来，不是用备份还原（33.6）。
       final newer = pickNewerArticle(incoming: incoming, existing: existing);
@@ -212,8 +243,11 @@ class BackupService {
         existingUpdatedAt: existing?.updatedAt ?? '',
         incomingUpdatedAt: incoming.updatedAt,
       );
-      await _articlesRepo.save(withGoldenLesson(newer, golden));
+      final merged = withGoldenLesson(newer, golden);
+      existingById[incoming.id] = merged;
+      toSave.add(merged);
     }
+    await _articlesRepo.saveAll(toSave);
 
     // ③ 学习记录：16 段各自去重 / 累加。
     final current = await _learningRepo.load();
@@ -238,7 +272,10 @@ class BackupService {
   ///
   /// [mergeWithCurrent] 为 true 走「同一篇同一吃法取较新那份」；覆盖导入直接以备份为准。
   /// 备份里没有这个键就什么都不做 —— 「没写」不等于「要清空」，和词库同一个规矩。
-  Future<void> _writeDrafts(Object? raw, {required bool mergeWithCurrent}) async {
+  Future<void> _writeDrafts(
+    Object? raw, {
+    required bool mergeWithCurrent,
+  }) async {
     if (raw == null) return;
     final incoming = normalizeProductionDraftMap(raw);
     if (incoming.isEmpty) return;

@@ -58,9 +58,32 @@ Future<void> writeSections(
   if (sections.isEmpty) return;
   await clearLearningSections(db, sections);
   final rec = asRecord(data) ?? const <String, Object?>{};
+  // 所有段的写入攒进一个 batch：逐行 `await rawInsert` 在真机上每行都要过
+  // 一次平台通道，导入一份大备份时 16 段加起来上千次往返。删表仍在 batch
+  // 之前完成，保证「先清后插」的顺序不变。
+  final writes = _QueuedWrites(db.batch());
   for (final section in sections) {
     final write = _writers[section];
-    if (write != null) await write(db, rec);
+    if (write != null) write(writes, rec);
+  }
+  if (writes.count > 0) await writes.batch.commit(noResult: true);
+}
+
+/// 把单条写语句排进 batch 并记数（空 batch 不用 commit）。
+class _QueuedWrites {
+  _QueuedWrites(this.batch);
+
+  final Batch batch;
+  int count = 0;
+
+  void rawInsert(String sql, [List<Object?>? args]) {
+    batch.rawInsert(sql, args);
+    count++;
+  }
+
+  void rawDelete(String sql, [List<Object?>? args]) {
+    batch.rawDelete(sql, args);
+    count++;
   }
 }
 
@@ -90,25 +113,26 @@ const Map<LearningSection, String> _tables = <LearningSection, String>{
 const Set<String> _writingSources = writingSources;
 
 /// 工序表。顺序无所谓（每段各自清表），用 Map 只是为了少写一层 switch。
-const Map<LearningSection, Future<void> Function(DatabaseExecutor, Map<String, Object?>)> _writers =
-    <LearningSection, Future<void> Function(DatabaseExecutor, Map<String, Object?>)>{
-  LearningSection.practice: _writePractice,
-  LearningSection.mistakes: _writeMistakes,
-  LearningSection.readDone: _writeReadDone,
-  LearningSection.writingHistory: _writeWriting,
-  LearningSection.backTranslations: _writeBackTranslations,
-  LearningSection.retells: _writeRetells,
-  LearningSection.activity: _writeActivity,
-  LearningSection.studyDays: _writeStudyDays,
-  LearningSection.sessions: _writeSessions,
-  LearningSection.studiedDays: _writeStudiedDays,
-  LearningSection.skimmed: _writeSkimmed,
-  LearningSection.kindStats: _writeKindStats,
-  LearningSection.answerEvents: _writeAnswerEvents,
-  LearningSection.goldenDrills: _writeGoldenDrills,
-  LearningSection.writingErrorProgress: _writeWritingErrorProgress,
-  LearningSection.productionProgress: _writeProductionProgress,
-};
+const Map<LearningSection, void Function(_QueuedWrites, Map<String, Object?>)>
+_writers =
+    <LearningSection, void Function(_QueuedWrites, Map<String, Object?>)>{
+      LearningSection.practice: _writePractice,
+      LearningSection.mistakes: _writeMistakes,
+      LearningSection.readDone: _writeReadDone,
+      LearningSection.writingHistory: _writeWriting,
+      LearningSection.backTranslations: _writeBackTranslations,
+      LearningSection.retells: _writeRetells,
+      LearningSection.activity: _writeActivity,
+      LearningSection.studyDays: _writeStudyDays,
+      LearningSection.sessions: _writeSessions,
+      LearningSection.studiedDays: _writeStudiedDays,
+      LearningSection.skimmed: _writeSkimmed,
+      LearningSection.kindStats: _writeKindStats,
+      LearningSection.answerEvents: _writeAnswerEvents,
+      LearningSection.goldenDrills: _writeGoldenDrills,
+      LearningSection.writingErrorProgress: _writeWritingErrorProgress,
+      LearningSection.productionProgress: _writeProductionProgress,
+    };
 
 String? _jsonText(Object? v) {
   if (v == null) return null;
@@ -121,14 +145,16 @@ String? _jsonText(Object? v) {
 
 bool _nonEmpty(Object? v) => v is String && v.trim().isNotEmpty;
 
-Future<void> _writePractice(DatabaseExecutor db, Map<String, Object?> data) async {
+void _writePractice(_QueuedWrites db, Map<String, Object?> data) {
   for (final r in asList<Object?>(data['practice'])) {
     if (r is! Map) continue;
     final rec = _asMap(r);
     // seconds 非有限数一律存 NULL（0 与「没记录用时」不是一回事）。
     final seconds = rec['seconds'];
-    final secs = seconds is num && seconds.isFinite ? seconds : num.tryParse('$seconds');
-    await db.rawInsert(
+    final secs = seconds is num && seconds.isFinite
+        ? seconds
+        : num.tryParse('$seconds');
+    db.rawInsert(
       'INSERT INTO practice_records (at, kind, total, correct, seconds, article_id) '
       'VALUES (?, ?, ?, ?, ?, ?)',
       [
@@ -143,13 +169,13 @@ Future<void> _writePractice(DatabaseExecutor db, Map<String, Object?> data) asyn
   }
 }
 
-Future<void> _writeMistakes(DatabaseExecutor db, Map<String, Object?> data) async {
+void _writeMistakes(_QueuedWrites db, Map<String, Object?> data) {
   for (final r in asList<Object?>(data['mistakes'])) {
     if (r is! Map) continue;
     final rec = _asMap(r);
     if (!_nonEmpty(rec['id'])) continue;
     final count = asNum(rec['count'], 1);
-    await db.rawInsert(
+    db.rawInsert(
       'INSERT OR REPLACE INTO mistake_records '
       '(id, kind, at, count, label, item_id, question_json, article_id, text) '
       'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
@@ -169,12 +195,12 @@ Future<void> _writeMistakes(DatabaseExecutor db, Map<String, Object?> data) asyn
   }
 }
 
-Future<void> _writeReadDone(DatabaseExecutor db, Map<String, Object?> data) async {
+void _writeReadDone(_QueuedWrites db, Map<String, Object?> data) {
   for (final r in asList<Object?>(data['readDone'])) {
     if (r is! Map) continue;
     final rec = _asMap(r);
     if (!_nonEmpty(rec['articleId'])) continue;
-    await db.rawInsert(
+    db.rawInsert(
       'INSERT OR REPLACE INTO reading_progress (article_id, day, title, at) '
       'VALUES (?, ?, ?, ?)',
       [
@@ -187,12 +213,12 @@ Future<void> _writeReadDone(DatabaseExecutor db, Map<String, Object?> data) asyn
   }
 }
 
-Future<void> _writeWriting(DatabaseExecutor db, Map<String, Object?> data) async {
+void _writeWriting(_QueuedWrites db, Map<String, Object?> data) {
   for (final r in asList<Object?>(data['writingHistory'])) {
     if (r is! Map) continue;
     final rec = _asMap(r);
     final source = rec['source'];
-    await db.rawInsert(
+    db.rawInsert(
       'INSERT INTO writing_records '
       '(at, article_id, article_title, model, text, feedback_json, task_json, source, sentence_id, exam_id) '
       'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
@@ -212,7 +238,7 @@ Future<void> _writeWriting(DatabaseExecutor db, Map<String, Object?> data) async
   }
 }
 
-Future<void> _writeBackTranslations(DatabaseExecutor db, Map<String, Object?> data) async {
+void _writeBackTranslations(_QueuedWrites db, Map<String, Object?> data) {
   for (final r in asList<Object?>(data['backTranslations'])) {
     if (r is! Map) continue;
     final rec = _asMap(r);
@@ -220,7 +246,7 @@ Future<void> _writeBackTranslations(DatabaseExecutor db, Map<String, Object?> da
     // at 与 sentenceId 必须是字符串才收：它们决定这条记录挂在哪句上。
     if (rec['at'] is! String || rec['sentenceId'] is! String) continue;
     final closeness = asRecord(rec['closeness']) ?? const <String, Object?>{};
-    await db.rawInsert(
+    db.rawInsert(
       'INSERT OR REPLACE INTO back_translation_records '
       '(id, at, article_id, article_title, sentence_id, source_zh, context_zh, answer, reference, '
       'feedback_json, exact, ratio, graded_by) '
@@ -244,12 +270,12 @@ Future<void> _writeBackTranslations(DatabaseExecutor db, Map<String, Object?> da
   }
 }
 
-Future<void> _writeRetells(DatabaseExecutor db, Map<String, Object?> data) async {
+void _writeRetells(_QueuedWrites db, Map<String, Object?> data) {
   for (final r in asList<Object?>(data['retells'])) {
     if (r is! Map) continue;
     final rec = _asMap(r);
     if (rec['articleId'] is! String) continue;
-    await db.rawInsert(
+    db.rawInsert(
       'INSERT INTO retell_records (at, article_id, text, words) VALUES (?, ?, ?, ?)',
       [
         asText(rec['at']) ?? nowIso(),
@@ -261,14 +287,14 @@ Future<void> _writeRetells(DatabaseExecutor db, Map<String, Object?> data) async
   }
 }
 
-Future<void> _writeActivity(DatabaseExecutor db, Map<String, Object?> data) async {
+void _writeActivity(_QueuedWrites db, Map<String, Object?> data) {
   for (final r in asList<Object?>(data['activity'])) {
     if (r is! Map) continue;
     final rec = _asMap(r);
     if (rec['day'] is! String) continue;
     final counts = asRecord(rec['counts']) ?? const <String, Object?>{};
     for (final e in counts.entries) {
-      await db.rawInsert(
+      db.rawInsert(
         'INSERT OR REPLACE INTO activity_days (day, cat, count) VALUES (?, ?, ?)',
         [rec['day'], e.key, asNum(e.value)],
       );
@@ -276,30 +302,34 @@ Future<void> _writeActivity(DatabaseExecutor db, Map<String, Object?> data) asyn
   }
 }
 
-Future<void> _writeStudyDays(DatabaseExecutor db, Map<String, Object?> data) async {
+void _writeStudyDays(_QueuedWrites db, Map<String, Object?> data) {
   for (final r in asList<Object?>(data['studyDays'])) {
     if (r is! Map) continue;
     final rec = _asMap(r);
     if (rec['day'] is! String) continue;
-    await db.rawInsert(
+    db.rawInsert(
       'INSERT INTO study_days (day, seconds, cards) VALUES (?, ?, ?)',
       [rec['day'], asNum(rec['seconds']), asNum(rec['cards'])],
     );
   }
 }
 
-Future<void> _writeSessions(DatabaseExecutor db, Map<String, Object?> data) async {
+void _writeSessions(_QueuedWrites db, Map<String, Object?> data) {
   for (final r in asList<Object?>(data['sessions'])) {
     if (r is! Map) continue;
     final rec = _asMap(r);
-    await db.rawInsert(
+    db.rawInsert(
       'INSERT INTO pick_sessions (at, seconds, picked) VALUES (?, ?, ?)',
-      [asText(rec['at']) ?? nowIso(), asNum(rec['seconds']), asNum(rec['picked'])],
+      [
+        asText(rec['at']) ?? nowIso(),
+        asNum(rec['seconds']),
+        asNum(rec['picked']),
+      ],
     );
   }
 }
 
-Future<void> _writeStudiedDays(DatabaseExecutor db, Map<String, Object?> data) async {
+void _writeStudiedDays(_QueuedWrites db, Map<String, Object?> data) {
   for (final r in asList<Object?>(data['studiedDays'])) {
     if (r is! Map) continue;
     final rec = _asMap(r);
@@ -310,7 +340,7 @@ Future<void> _writeStudiedDays(DatabaseExecutor db, Map<String, Object?> data) a
       final id = ids[i];
       if (id is! String || id.isEmpty) continue;
       // OR IGNORE：同一天重复背同一个词只留第一次的序号。
-      await db.rawInsert(
+      db.rawInsert(
         'INSERT OR IGNORE INTO study_word_days (day, word_id, ordinal) VALUES (?, ?, ?)',
         [day, id, i],
       );
@@ -318,17 +348,17 @@ Future<void> _writeStudiedDays(DatabaseExecutor db, Map<String, Object?> data) a
   }
 }
 
-Future<void> _writeSkimmed(DatabaseExecutor db, Map<String, Object?> data) async {
+void _writeSkimmed(_QueuedWrites db, Map<String, Object?> data) {
   for (final id in asList<Object?>(data['skimmed'])) {
     if (id is! String || id.isEmpty) continue;
-    await db.rawInsert(
+    db.rawInsert(
       'INSERT OR IGNORE INTO skimmed_articles (article_id) VALUES (?)',
       [id],
     );
   }
 }
 
-Future<void> _writeKindStats(DatabaseExecutor db, Map<String, Object?> data) async {
+void _writeKindStats(_QueuedWrites db, Map<String, Object?> data) {
   final stats = asRecord(data['kindStats']);
   if (stats == null) return;
   for (final article in stats.entries) {
@@ -337,7 +367,7 @@ Future<void> _writeKindStats(DatabaseExecutor db, Map<String, Object?> data) asy
     for (final kind in byKind.entries) {
       final stat = asRecord(kind.value);
       if (stat == null) continue;
-      await db.rawInsert(
+      db.rawInsert(
         'INSERT OR REPLACE INTO kind_stats (article_id, kind, total, correct) '
         'VALUES (?, ?, ?, ?)',
         [article.key, kind.key, asNum(stat['total']), asNum(stat['correct'])],
@@ -346,14 +376,14 @@ Future<void> _writeKindStats(DatabaseExecutor db, Map<String, Object?> data) asy
   }
 }
 
-Future<void> _writeAnswerEvents(DatabaseExecutor db, Map<String, Object?> data) async {
+void _writeAnswerEvents(_QueuedWrites db, Map<String, Object?> data) {
   for (final r in asList<Object?>(data['answerEvents'])) {
     if (r is! Map) continue;
     final rec = _asMap(r);
     // 四个分类字段缺一个就没法对账，整条跳过。
     if (rec['at'] is! String || rec['source'] is! String) continue;
     if (rec['kind'] is! String || rec['cat'] is! String) continue;
-    await db.rawInsert(
+    db.rawInsert(
       'INSERT OR IGNORE INTO answer_events '
       '(at, day, article_id, source, kind, cat, correct, question_id) '
       'VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
@@ -375,7 +405,7 @@ Future<void> _writeAnswerEvents(DatabaseExecutor db, Map<String, Object?> data) 
 /// 而且读了要跟 Web 版（`=== true ? 1 : 0`）对齐 —— `'true'` 这种脏值要当 false。
 int _flag(Object? v) => v == true ? 1 : 0;
 
-Future<void> _writeGoldenDrills(DatabaseExecutor db, Map<String, Object?> data) async {
+void _writeGoldenDrills(_QueuedWrites db, Map<String, Object?> data) {
   for (final r in asList<Object?>(data['goldenDrills'])) {
     if (r is! Map) continue;
     final rec = _asMap(r);
@@ -384,7 +414,7 @@ Future<void> _writeGoldenDrills(DatabaseExecutor db, Map<String, Object?> data) 
     final sentenceId = asText(rec['sentenceId']);
     final drillKey = asText(rec['drillKey']);
     if (articleId == null || sentenceId == null || drillKey == null) continue;
-    await db.rawInsert(
+    db.rawInsert(
       'INSERT OR REPLACE INTO golden_drill_records '
       '(id, at, article_id, article_title, sentence_id, drill_key, '
       'fill_first, assemble_first, recall_first, fill_tries, assemble_tries, recall_tries, '
@@ -411,7 +441,7 @@ Future<void> _writeGoldenDrills(DatabaseExecutor db, Map<String, Object?> data) 
   }
 }
 
-Future<void> _writeWritingErrorProgress(DatabaseExecutor db, Map<String, Object?> data) async {
+void _writeWritingErrorProgress(_QueuedWrites db, Map<String, Object?> data) {
   for (final r in asList<Object?>(data['writingErrorProgress'])) {
     if (r is! Map) continue;
     final rec = _asMap(r);
@@ -422,7 +452,7 @@ Future<void> _writeWritingErrorProgress(DatabaseExecutor db, Map<String, Object?
     final status = rec['status'];
     final created = asText(rec['createdAt']) ?? nowIso();
     final lastCorrect = rec['lastCorrect'];
-    await db.rawInsert(
+    db.rawInsert(
       'INSERT OR REPLACE INTO writing_error_progress '
       '(id, rule, key, article_id, sentence_id, exam_id, focus, original, suggestion, reason, '
       'status, streak, reviews, last_at, last_correct, due_at, created_at, updated_at) '
@@ -440,7 +470,9 @@ Future<void> _writeWritingErrorProgress(DatabaseExecutor db, Map<String, Object?
         asText(rec['reason']),
         // 只认 paused / mastered，其它状态（含拼错的）一律 active：
         // 误判成 paused 会让这张卡永远不出现，比当作 active 更糟。
-        status == 'paused' || status == 'mastered' ? status as String : 'active',
+        status == 'paused' || status == 'mastered'
+            ? status as String
+            : 'active',
         asNum(rec['streak']),
         asNum(rec['reviews']),
         asText(rec['lastAt']),
@@ -454,7 +486,7 @@ Future<void> _writeWritingErrorProgress(DatabaseExecutor db, Map<String, Object?
   }
 }
 
-Future<void> _writeProductionProgress(DatabaseExecutor db, Map<String, Object?> data) async {
+void _writeProductionProgress(_QueuedWrites db, Map<String, Object?> data) {
   if (data['productionProgress'] is! List) return;
   final keys = <String>[];
   for (final r in asList<Object?>(data['productionProgress'])) {
@@ -467,7 +499,7 @@ Future<void> _writeProductionProgress(DatabaseExecutor db, Map<String, Object?> 
     if (kind != 'word' && kind != 'phrase' && kind != 'idiom') continue;
     keys.add(key);
     final lastAt = asText(rec['lastAt']) ?? nowIso();
-    await db.rawInsert(
+    db.rawInsert(
       'INSERT OR REPLACE INTO production_progress '
       '(key, item_id, kind, text, meaning, attempts, hits, misses, streak, '
       'last_at, due_at, last_article_id, last_mode, updated_at) '
@@ -492,13 +524,16 @@ Future<void> _writeProductionProgress(DatabaseExecutor db, Map<String, Object?> 
   }
   // 这份快照就是工棚的全部进度：不在里面的 key 视为已删。
   if (keys.isEmpty) {
-    await db.rawDelete('DELETE FROM production_progress');
+    db.rawDelete('DELETE FROM production_progress');
     return;
   }
   final marks = List<String>.filled(keys.length, '?').join(', ');
-  await db.rawDelete('DELETE FROM production_progress WHERE key NOT IN ($marks)', keys);
+  db.rawDelete(
+    'DELETE FROM production_progress WHERE key NOT IN ($marks)',
+    keys,
+  );
 }
 
 Map<String, Object?> _asMap(Map raw) => <String, Object?>{
-      for (final e in raw.entries) '${e.key}': e.value,
-    };
+  for (final e in raw.entries) '${e.key}': e.value,
+};

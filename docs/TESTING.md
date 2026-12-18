@@ -653,3 +653,25 @@ bug 直接照这个走**：
    是 debug 包被替换、旧 isolate 没了。要继续热重载就按 AGENTS.md 重起一遍 daemon。
    同理：`flutter build apk --debug` 后第一次 `am start` 会有几秒白屏（debug 是 JIT，
    没有 AOT），别当成启动崩溃；等 5–8 秒再截图。
+
+## 十九、大备份导入：批量落库要配逐条语义用例，解析复用别被二次解码偷走
+
+2026-12-18 查 `economist-backup-2026-12-16.json`（约 84MB，1,182 篇 / 15,082 词 /
+18,020 条 articleEntries）导入慢：桌面 `sqflite_common_ffi` 上逐篇 `save` + 逐词写投影
+也会慢，但真机上每一行 `rawInsert` 还要过一次平台通道，拖到几十秒。修法见
+`docs/ARCHITECTURE.md` 第七节「大备份导入」，写测试时守住三条：
+
+1. **批量路径逐条对齐 `save`**：`ArticleRepository.saveAll` 的 `createdAt` 回退
+   （`article.createdAt → 库里原值 → updatedAt`）、同 id 重复出现、投影先删后增；
+   `_decode` / `loadByIds` 对坏 payload 跳过；`replaceAll` 仍走乐观锁并推进版本；
+   `writeAll` 十六段仍是先清后插。用例在 `test/data/repositories/` 与
+   `test/services/backup_service_test.dart`。
+2. **同条数下换词条 id 要删旧派生行**：`writeVocabItemProjectionsFromRows` 在新旧
+   `words.id` 不同时必须把旧 id 的 `words` / `word_*` 删掉，否则留下孤儿行；测试断言
+   `SELECT id FROM words` 的顺序与数量，而不只是 `load()` 能读出内容。
+3. **解析复用用“非 JSON”反证**：`service.replace('不是 JSON', prepared: prepared)`
+   如果内部又 `jsonDecode(text)` 会立刻 `FormatException`；`BackupViewModel.peek` 只在
+   紧接着导入同一 String 实例时复用，换内容必须重新解析。
+
+临时计时脚本放 `test/bench/`，用完删除，别提交；真实备份 fixture
+（`assets/economist-backup-*.json`）也不要进仓库。

@@ -12,6 +12,7 @@ import 'dart:convert';
 
 import 'package:sqflite/sqflite.dart';
 
+import '../../core/vocab/vocab_rows.dart';
 import 'payload_codec.dart';
 import 'sql_util.dart';
 
@@ -48,9 +49,9 @@ Object? parsePayload(Object? payload) {
   }
 }
 
-/// 删一篇文章的全部派生行（按外键顺序，先删词条再删挂靠表）。
-Future<void> deleteArticleProjection(DatabaseExecutor db, String articleId) async {
-  await db.rawDelete(
+/// 把「删这篇文章全部派生行」排进 [batch]（按外键顺序，先删词条再删挂靠表）。
+void _queueDeleteArticleProjection(Batch batch, String articleId) {
+  batch.rawDelete(
     'DELETE FROM lang_point_terms WHERE lang_point_id IN '
     '(SELECT id FROM lang_points WHERE article_id = ?)',
     <Object?>[articleId],
@@ -64,29 +65,31 @@ Future<void> deleteArticleProjection(DatabaseExecutor db, String articleId) asyn
     'article_paragraph_sentences',
     'article_paragraphs',
   ]) {
-    await db.rawDelete('DELETE FROM $table WHERE article_id = ?', <Object?>[articleId]);
+    batch.rawDelete('DELETE FROM $table WHERE article_id = ?', <Object?>[
+      articleId,
+    ]);
   }
 }
 
-/// 文章 JSON → `article_sentences` / `lang_points` / ... 派生表。
-Future<void> rebuildArticleProjection(DatabaseExecutor db, Object? article) async {
-  final art = asRecord(article);
-  final articleId = asText(art?['id']) ?? '';
-  await deleteArticleProjection(db, articleId);
-
+/// 把文章 JSON 的派生行排进 [batch]（不含清旧行）。
+void _queueArticleProjectionRows(
+  Batch batch,
+  Map<String, Object?>? art,
+  String articleId,
+) {
   // paragraphs[{id, sentenceIds}]
   final paragraphs = asList<Object?>(art?['paragraphs']);
   for (var pi = 0; pi < paragraphs.length; pi++) {
     final p = asRecord(paragraphs[pi]);
     if (p == null) continue;
     final pid = asText(p['id']) ?? 'p${pi + 1}';
-    await db.rawInsert(
+    batch.rawInsert(
       'INSERT INTO article_paragraphs (article_id, id, ordinal) VALUES (?, ?, ?)',
       <Object?>[articleId, pid, pi],
     );
     final sids = asList<Object?>(p['sentenceIds']);
     for (var si = 0; si < sids.length; si++) {
-      await db.rawInsert(
+      batch.rawInsert(
         'INSERT INTO article_paragraph_sentences '
         '(article_id, paragraph_id, sentence_id, ordinal) VALUES (?, ?, ?, ?)',
         <Object?>[articleId, pid, asText(sids[si]) ?? '', si],
@@ -102,7 +105,7 @@ Future<void> rebuildArticleProjection(DatabaseExecutor db, Object? article) asyn
     // reviewState 只认对象（数组也放行，读字段全是 null），与原判断一致。
     final review = asRecord(s['reviewState']) ?? const <String, Object?>{};
     final audio = asRecord(s['audio']);
-    await db.rawInsert(
+    batch.rawInsert(
       'INSERT OR REPLACE INTO article_sentences ('
       'article_id, id, para_id, ordinal, text, audio_start, audio_end, translation, grammar_note, '
       'review_ease, review_due, review_interval, review_repetitions, review_lapses'
@@ -127,7 +130,7 @@ Future<void> rebuildArticleProjection(DatabaseExecutor db, Object? article) asyn
 
     final collocations = asList<Object?>(s['collocations']);
     for (var i = 0; i < collocations.length; i++) {
-      await db.rawInsert(
+      batch.rawInsert(
         'INSERT INTO article_collocations (article_id, sentence_id, ordinal, text) '
         'VALUES (?, ?, ?, ?)',
         <Object?>[articleId, sid, i, asText(collocations[i]) ?? ''],
@@ -135,7 +138,7 @@ Future<void> rebuildArticleProjection(DatabaseExecutor db, Object? article) asyn
     }
     final vocab = asList<Object?>(s['vocab']);
     for (var i = 0; i < vocab.length; i++) {
-      await db.rawInsert(
+      batch.rawInsert(
         'INSERT INTO article_sentence_vocab (article_id, sentence_id, ordinal, word) '
         'VALUES (?, ?, ?, ?)',
         <Object?>[articleId, sid, i, asText(vocab[i]) ?? ''],
@@ -143,7 +146,7 @@ Future<void> rebuildArticleProjection(DatabaseExecutor db, Object? article) asyn
     }
     final tags = asList<Object?>(s['tags']);
     for (var i = 0; i < tags.length; i++) {
-      await db.rawInsert(
+      batch.rawInsert(
         'INSERT INTO article_sentence_tags (article_id, sentence_id, ordinal, text) '
         'VALUES (?, ?, ?, ?)',
         <Object?>[articleId, sid, i, asText(tags[i]) ?? ''],
@@ -154,12 +157,14 @@ Future<void> rebuildArticleProjection(DatabaseExecutor db, Object? article) asyn
     final languages = asList<Object?>(s['languages']);
     final langs = languages.isNotEmpty
         ? languages
-        : (asRecord(s['language']) == null ? const <Object?>[] : <Object?>[s['language']]);
+        : (asRecord(s['language']) == null
+              ? const <Object?>[]
+              : <Object?>[s['language']]);
     for (var li = 0; li < langs.length; li++) {
       final l = asRecord(langs[li]);
       if (l == null) continue;
       final lpId = '$articleId:$sid:lang:$li';
-      await db.rawInsert(
+      batch.rawInsert(
         'INSERT INTO lang_points (id, article_id, sentence_id, ordinal, source, structure, grammar, at) '
         'VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
         <Object?>[
@@ -180,7 +185,7 @@ Future<void> rebuildArticleProjection(DatabaseExecutor db, Object? article) asyn
       }.entries) {
         final values = asList<Object?>(entry.value);
         for (var i = 0; i < values.length; i++) {
-          await db.rawInsert(
+          batch.rawInsert(
             'INSERT INTO lang_point_terms (lang_point_id, kind, ordinal, text) VALUES (?, ?, ?, ?)',
             <Object?>[lpId, entry.key, i, asText(values[i]) ?? ''],
           );
@@ -188,6 +193,37 @@ Future<void> rebuildArticleProjection(DatabaseExecutor db, Object? article) asyn
       }
     }
   }
+}
+
+/// 把「先删旧行再插新行」整篇派生投影排进 [batch]。
+///
+/// 给批量写路径（`ArticleRepository.saveAll`）用：造一个 batch 提交，
+/// 避免逐行 `await` 过平台通道。
+void queueArticleProjection(Batch batch, Object? article) {
+  final art = asRecord(article);
+  final articleId = asText(art?['id']) ?? '';
+  _queueDeleteArticleProjection(batch, articleId);
+  _queueArticleProjectionRows(batch, art, articleId);
+}
+
+/// 删一篇文章的全部派生行（按外键顺序，先删词条再删挂靠表）。
+Future<void> deleteArticleProjection(
+  DatabaseExecutor db,
+  String articleId,
+) async {
+  final batch = db.batch();
+  _queueDeleteArticleProjection(batch, articleId);
+  await batch.commit(noResult: true);
+}
+
+/// 文章 JSON → `article_sentences` / `lang_points` / ... 派生表。
+Future<void> rebuildArticleProjection(
+  DatabaseExecutor db,
+  Object? article,
+) async {
+  final batch = db.batch();
+  queueArticleProjection(batch, article);
+  await batch.commit(noResult: true);
 }
 
 /// 全库重建（迁移用）：词库 + 所有文章。
@@ -235,7 +271,8 @@ Future<void> rebuildVocabProjection(
         if (i >= 0 && i < items.length) _wordIdOf(items[i], i),
     };
     final removed = <String>[
-      for (var i = items.length; i < prevItems.length; i++) _wordIdOf(prevItems[i], i),
+      for (var i = items.length; i < prevItems.length; i++)
+        _wordIdOf(prevItems[i], i),
     ];
     await _deleteWordIds(db, <String>[...writeIds, ...removed]);
   } else if (incremental) {
@@ -244,16 +281,20 @@ Future<void> rebuildVocabProjection(
     // 详见 [_fingerprint]。
     final prevItems = _itemsOf(prevLib);
     final prevById = <String, String>{
-      for (var i = 0; i < prevItems.length; i++) _wordIdOf(prevItems[i], i): _fingerprint(prevItems[i]),
+      for (var i = 0; i < prevItems.length; i++)
+        _wordIdOf(prevItems[i], i): _fingerprint(prevItems[i]),
     };
     final nextById = <String, String>{
-      for (var i = 0; i < items.length; i++) _wordIdOf(items[i], i): _fingerprint(items[i]),
+      for (var i = 0; i < items.length; i++)
+        _wordIdOf(items[i], i): _fingerprint(items[i]),
     };
     writeIds = <String>{};
     for (final e in nextById.entries) {
       if (prevById[e.key] != e.value) writeIds.add(e.key);
     }
-    final removed = prevById.keys.where((id) => !nextById.containsKey(id)).toList();
+    final removed = prevById.keys
+        .where((id) => !nextById.containsKey(id))
+        .toList();
     await _deleteWordIds(db, <String>[...writeIds, ...removed]);
   } else {
     await _clearWordProjection(db);
@@ -269,6 +310,27 @@ Future<void> rebuildVocabProjection(
   for (var i = 0; i < items.length; i++) {
     final it = items[i];
     if (writeIds != null && !writeIds.contains(_wordIdOf(it, i))) continue;
+    _addWordRows(batch, it, i);
+  }
+  await batch.commit(noResult: true);
+}
+
+/// 从已经拆好的行表全量重建 `words` / `word_*`。
+///
+/// 与 `rebuildVocabProjection(db, parsePayload(encodeVocabRows(rows)))` 同结果，
+/// 但省掉「整库 16MB 行拼成 payload 再 jsonDecode 回来」的往返：首次导入 /
+/// 词条数变化时走这条，只逐条解码 `itemDocs`。
+Future<void> rebuildVocabProjectionFromRows(
+  DatabaseExecutor db,
+  VocabRows rows,
+) async {
+  await _clearWordProjection(db);
+  if (rows.itemDocs.isEmpty) return;
+
+  final batch = db.batch();
+  for (var i = 0; i < rows.itemDocs.length; i++) {
+    final it = asRecord(parsePayload(rows.itemDocs[i]));
+    if (it == null) continue;
     _addWordRows(batch, it, i);
   }
   await batch.commit(noResult: true);
@@ -293,6 +355,47 @@ Future<void> writeVocabItemProjection(
   await _deleteWordIds(db, <String>[id]);
   final batch = db.batch();
   _addWordRows(batch, it, index, id: id);
+  await batch.commit(noResult: true);
+}
+
+/// 按行表批量重写若干个词条的派生表（一次 batch 提交）。
+///
+/// 给 `VocabRepository.save` 用：一万词里有几千条内容变了（覆盖导入新备份）时,
+/// 逐条 `writeVocabItemProjection` 会每词一次 commit + 九条删除语句各过一次
+/// 平台通道；这里把删除和插入都排进同一个 batch。
+/// 空下标集合不动；返回没有任何合法 item doc 时也不动。
+Future<void> writeVocabItemProjectionsFromRows(
+  DatabaseExecutor db,
+  VocabRows rows,
+  Iterable<int> indexes, {
+  VocabRows? previous,
+}) async {
+  final sorted =
+      indexes.where((i) => i >= 0 && i < rows.itemDocs.length).toSet().toList()
+        ..sort();
+  if (sorted.isEmpty) return;
+
+  final entries = <(int, Map<String, Object?>)>[];
+  final deleteIds = <String>{};
+  for (final i in sorted) {
+    final it = asRecord(parsePayload(rows.itemDocs[i]));
+    if (it == null) continue;
+    entries.add((i, it));
+    deleteIds.add(_wordIdOf(it, i));
+    // 同条数下整条换了一个 id（新备份替换旧词）：旧 id 的派生行也要删，
+    // 否则 `words` 里会留下一个业务上已经不存在的孤儿行。
+    if (previous != null && i < previous.itemDocs.length) {
+      final old = asRecord(parsePayload(previous.itemDocs[i]));
+      if (old != null) deleteIds.add(_wordIdOf(old, i));
+    }
+  }
+  if (entries.isEmpty) return;
+
+  final batch = db.batch();
+  _queueDeleteWordIds(batch, deleteIds.toList(growable: false));
+  for (final e in entries) {
+    _addWordRows(batch, e.$2, e.$1);
+  }
   await batch.commit(noResult: true);
 }
 
@@ -428,12 +531,7 @@ Future<void> normalizeLegacySourceIds(DatabaseExecutor db) async {
   if (byTitle.isEmpty) return;
 
   // 同样避开 CursorWindow：整库 payload 一行就超 2MB。
-  final raw = await readBigPayload(
-    db,
-    table: 'vocab',
-    keyColumn: 'id',
-    key: 1,
-  );
+  final raw = await readBigPayload(db, table: 'vocab', keyColumn: 'id', key: 1);
   if (raw == null) return;
   final lib = parsePayload(payloadJsonText(raw));
   final root = asRecord(lib);
@@ -511,12 +609,7 @@ Future<void> normalizeArticleEntryIds(DatabaseExecutor db) async {
   }
   if (byBook.isEmpty) return;
 
-  final raw = await readBigPayload(
-    db,
-    table: 'vocab',
-    keyColumn: 'id',
-    key: 1,
-  );
+  final raw = await readBigPayload(db, table: 'vocab', keyColumn: 'id', key: 1);
   if (raw == null) return;
   final lib = parsePayload(payloadJsonText(raw));
   final root = asRecord(lib);
@@ -542,13 +635,13 @@ Future<void> normalizeArticleEntryIds(DatabaseExecutor db) async {
   await rebuildVocabProjection(db, lib);
 }
 
-List<Map<String, Object?>> _itemsOf(Object? lib) => asList<Object?>(asRecord(lib)?['items'])
-    .map(asRecord)
-    .whereType<Map<String, Object?>>()
-    .toList();
+List<Map<String, Object?>> _itemsOf(Object? lib) => asList<Object?>(
+  asRecord(lib)?['items'],
+).map(asRecord).whereType<Map<String, Object?>>().toList();
 
 String _wordIdOf(Map<String, Object?> it, int i) =>
-    asText(it['id']) ?? '${asText(it['lemma']) ?? asText(it['word']) ?? 'word'}:$i';
+    asText(it['id']) ??
+    '${asText(it['lemma']) ?? asText(it['word']) ?? 'word'}:$i';
 
 /// 词条 → **投影指纹**：判断「这条要不要重写派生表」的比对口径。
 ///
@@ -658,12 +751,23 @@ Future<void> _clearWordProjection(DatabaseExecutor db) async {
 /// 按 id 删一组词条（words + 派生表）；分块避免超过 SQLite 参数上限。
 Future<void> _deleteWordIds(DatabaseExecutor db, List<String> ids) async {
   if (ids.isEmpty) return;
+  final batch = db.batch();
+  _queueDeleteWordIds(batch, ids);
+  await batch.commit(noResult: true);
+}
+
+/// 把「按 id 删词条 + 派生表」排进 batch（分块，避免参数上限）。
+void _queueDeleteWordIds(Batch batch, List<String> ids) {
+  if (ids.isEmpty) return;
   for (var start = 0; start < ids.length; start += 500) {
-    final chunk = ids.sublist(start, start + 500 > ids.length ? ids.length : start + 500);
+    final chunk = ids.sublist(
+      start,
+      start + 500 > ids.length ? ids.length : start + 500,
+    );
     final ph = List<String>.filled(chunk.length, '?').join(',');
     for (final t in wordChildTables) {
-      await db.rawDelete('DELETE FROM $t WHERE word_id IN ($ph)', chunk);
+      batch.rawDelete('DELETE FROM $t WHERE word_id IN ($ph)', chunk);
     }
-    await db.rawDelete('DELETE FROM words WHERE id IN ($ph)', chunk);
+    batch.rawDelete('DELETE FROM words WHERE id IN ($ph)', chunk);
   }
 }
