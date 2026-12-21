@@ -230,7 +230,7 @@ flutter test                          # 全量
 `setProgressHandler` 在安卓 < 26 只有一条「整句」区间（不是逐词），别拿它当第一个词；
 部分机型首次调用有 200–500ms 延迟，别把第一句的计时算进跟读成绩。
 
-## 七、跨设备数据迁移（PC → 手机，不经网络）
+## 七、跨设备数据迁移（PC → 手机）
 
 Web 版「导出备份」产出的 `economist-backup-<day>.json` 就是迁移载体：
 
@@ -289,6 +289,38 @@ PC（Web 版）点「导出备份」→ economist-backup-2026-11-08.json
 
 文章还可以单独走**文章包**（`format: 'xueba-article-package'`，一篇一个文件），
 手机上「导入文章包」只做合并，不做覆盖（覆盖会把词库清成只剩这一篇）。
+
+### 局域网单向同步：手机从电脑拉取（2026-12-21）
+
+不想每次手动导出 / 传文件时，手机可以直连同热点 / 同一 Wi-Fi 下的电脑，把电脑的最新存档**拉过来合并**：
+只拉不推（电脑不被手机改），也不删手机本机已有记录（沿用合并语义）。
+
+```
+PC（常驻服务）                              手机 App
+server/lanSync.ts                          设置 → 备份 →「从电脑同步」
+  独立端口 5180（不动 5173）                填电脑地址 + 配对码（存本机偏好 `backup:sync`）
+  GET /phone/backup + X-Sync-Token  ──────▶ BackupSyncClient.fetchBackup
+  现拼标准备份 JSON（phoneBackup.ts）        → BackupService.merge（守卫 + 幂等合并 + 账本）
+```
+
+- **服务端**：`server/phoneBackup.ts` 把 `store.loadVocab() / listArticles() / loadLearning()`
+  拼成和 Web `exportFiles.ts` 同键名的备份 JSON（历史键 `studyStats` / `stats`）；
+  `server/lanSync.ts` 单独监听 `0.0.0.0:5180`，只暴露 `GET /phone/backup`（配对码头
+  `X-Sync-Token`，错误 401；只读、无 CORS、支持 gzip）。配对码自动生成落盘在数据库同目录
+  `data/lan-sync-token.txt`（不进仓库 / 不进备份），`npm run lan:info`（`server/lanInfo.ts`）
+  打印局域网地址与配对码；`XUEBA_LAN_SYNC=0` 可关闭，`XUEBA_LAN_PORT` / `XUEBA_LAN_TOKEN` 可覆盖。
+  同步端口起不来只打日志，不影响主服务。浏览器 localStorage 的 `readGoal` / `goalMemo` /
+  `productionDraft` 不在 SQLite，同步备份不带（缺省键合法）。
+- **手机端**：`core/backup_sync.dart` 纯函数清洗地址（没写 scheme 补 `http://`、拒路径 / 查询）
+  与配对码、编解码偏好；`services/backup_sync_client.dart` 只负责 HTTP 与错误人话化
+  （401 配对码 / 404 地址 / 超时 / 非 JSON），拿到文本后调用现有 `BackupService.merge`，
+  不另写解析或落库。`BackupViewModel.pullFromPc()` 复用 `busy` / `error` / `notice` / `lastImport`，
+  UI 在备份页「从电脑同步」卡片：设置电脑地址弹窗（校验失败留在弹窗提示）+ 拉取按钮。
+  `AndroidManifest.xml` 必须保留 `android:usesCleartextTraffic="true"`：局域网同步走明文 HTTP，
+  Android 9+ 默认拦掉（AI 客户端等其它网络调用在 main manifest 也依赖 INTERNET 权限）。
+  Android 17（API 37）起还涉及 `ACCESS_LOCAL_NETWORK`（已声明；升级 targetSdk 37 时需补运行时申请）。
+- 同一份电脑备份重复拉取：`merge` 的文本指纹账本认得出（同文件第二次跳过）；电脑内容变化后是
+  幂等合并（词库按 lemma、学习记录按天 / id 去重），手机独有的记录保留。
 
 
 ## 八、整卷考试（P7）

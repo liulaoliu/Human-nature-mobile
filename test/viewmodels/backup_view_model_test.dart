@@ -1,16 +1,22 @@
 import 'dart:convert';
 
 import 'package:dlaoshi_app/core/activity/activity.dart';
+import 'package:dlaoshi_app/core/backup_sync.dart';
 import 'package:dlaoshi_app/core/learning.dart';
+import 'package:dlaoshi_app/data/db/backup_export.dart';
 import 'package:dlaoshi_app/data/db/migrations.dart';
 import 'package:dlaoshi_app/data/prefs_store.dart';
 import 'package:dlaoshi_app/data/repositories/article_repository.dart';
 import 'package:dlaoshi_app/data/repositories/learning_repository.dart';
 import 'package:dlaoshi_app/data/repositories/vocab_repository.dart';
+import 'package:dlaoshi_app/models/vocab.dart';
 import 'package:dlaoshi_app/services/article_import_service.dart';
 import 'package:dlaoshi_app/services/backup_service.dart';
+import 'package:dlaoshi_app/services/backup_sync_client.dart';
 import 'package:dlaoshi_app/viewmodels/backup_view_model.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 Future<
@@ -137,5 +143,134 @@ void main() {
     expect(vm.notice, isNotEmpty);
     vm.clearNotice();
     expect(vm.notice, isEmpty);
+  });
+
+  group('从电脑拉取（只拉不推）', () {
+    BackupViewModel syncVm(
+      PrefsStore prefs,
+      http.Client client,
+    ) {
+      final service = BackupService(
+        articles: articles,
+        vocab: VocabRepository(db),
+        learning: learningRepo,
+        prefsStore: PrefsStore.memory(),
+      );
+      return BackupViewModel(
+        service,
+        syncClient: BackupSyncClient(client: client),
+        prefsStore: prefs,
+      );
+    }
+
+    String pcBackup() => encodeBackupJson(
+          backupPayload(
+            library: const VocabLibrary(
+              items: <VocabItem>[
+                VocabItem(
+                  id: 'pc-zephyr',
+                  word: 'zephyr',
+                  lemma: 'zephyr',
+                  meaning: '微风',
+                  createdAt: '2026-12-01T00:00:00.000Z',
+                  updatedAt: '2026-12-01T00:00:00.000Z',
+                ),
+              ],
+            ),
+            learning: emptyLearning(),
+            exportedAt: '2026-12-21T00:00:00.000Z',
+          ),
+        );
+
+    test('连接设置校验并落盘；新实例读得回来', () async {
+      final prefs = PrefsStore.memory();
+      final sync = syncVm(
+        prefs,
+        MockClient((_) async => http.Response('{}', 200)),
+      );
+      expect(sync.syncConfig, isNull);
+      expect(
+        await sync.saveSyncConfig(baseUrl: 'http://', token: '123456'),
+        isFalse,
+      );
+      expect(sync.syncConfig, isNull);
+
+      expect(
+        await sync.saveSyncConfig(
+          baseUrl: ' 192.168.43.5:5180 ',
+          token: ' 123456 ',
+        ),
+        isTrue,
+      );
+      expect(sync.syncConfig!.baseUrl, 'http://192.168.43.5:5180');
+      expect(sync.syncConfig!.token, '123456');
+      expect(prefs.read(backupSyncConfigKey), contains('192.168.43.5'));
+
+      final again = syncVm(
+        prefs,
+        MockClient((_) async => http.Response('{}', 200)),
+      );
+      expect(again.syncConfig, isNotNull);
+      expect(again.syncConfig!.baseUrl, 'http://192.168.43.5:5180');
+      expect(again.syncConfig!.token, '123456');
+    });
+
+    test('没配置时给提示；配置后拉取并合并，第二次同内容跳过', () async {
+      final sync = syncVm(
+        PrefsStore.memory(),
+        MockClient((request) async {
+          expect(request.headers['X-Sync-Token'], '123456');
+          return http.Response.bytes(utf8.encode(pcBackup()), 200);
+        }),
+      );
+      expect(await sync.pullFromPc(), isNull);
+      expect(sync.error, '先填电脑地址和配对码');
+
+      await sync.saveSyncConfig(
+        baseUrl: '192.168.43.5:5180',
+        token: '123456',
+      );
+      final result = await sync.pullFromPc();
+      expect(result, isNotNull);
+      expect(result!.skipped, isFalse);
+      expect(sync.notice, startsWith('已从电脑同步：'));
+      expect(sync.error, isNull);
+      expect(sync.lastImport, same(result));
+      final library = await VocabRepository(db).load();
+      expect(library!.items.map((it) => it.word), contains('zephyr'));
+
+      final again = await sync.pullFromPc();
+      expect(again, isNotNull);
+      expect(again!.skipped, isTrue);
+      expect(sync.notice, contains('没有新变化'));
+    });
+
+    test('配对码错 / 回来不是 JSON：写 error 不覆盖本机，busy 复位', () async {
+      final wrong = syncVm(
+        PrefsStore.memory(),
+        MockClient((_) async => http.Response('{"ok":false}', 401)),
+      );
+      await wrong.saveSyncConfig(
+        baseUrl: '192.168.43.5:5180',
+        token: '000000',
+      );
+      expect(await wrong.pullFromPc(), isNull);
+      expect(wrong.error, contains('配对码不对'));
+      expect(wrong.busy, isFalse);
+
+      final bad = syncVm(
+        PrefsStore.memory(),
+        MockClient(
+          (_) async => http.Response.bytes(utf8.encode('{坏'), 200),
+        ),
+      );
+      await bad.saveSyncConfig(
+        baseUrl: '192.168.43.5:5180',
+        token: '123456',
+      );
+      expect(await bad.pullFromPc(), isNull);
+      expect(bad.error, '电脑返回的不是 JSON 备份文件');
+      expect(bad.busy, isFalse);
+    });
   });
 }

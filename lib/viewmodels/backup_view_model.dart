@@ -8,19 +8,32 @@ library;
 import 'package:flutter/foundation.dart';
 
 import '../core/backup_parse.dart';
+import '../core/backup_sync.dart';
+import '../data/prefs_store.dart';
 import '../services/backup_service.dart';
+import '../services/backup_sync_client.dart';
 
-/// 备份 ViewModel。
+/// 备份 ViewModel：导出 / 覆盖导入 / 合并导入 / 从电脑拉取并合并。
 class BackupViewModel extends ChangeNotifier {
-  BackupViewModel(this._service);
+  BackupViewModel(
+    this._service, {
+    BackupSyncClient? syncClient,
+    PrefsStore? prefsStore,
+  })  : _sync = syncClient ?? BackupSyncClient(),
+        _prefs = prefsStore ?? PrefsStore.memory() {
+    _syncConfig = parseBackupSyncConfig(_prefs.read(backupSyncConfigKey));
+  }
 
   final BackupService _service;
+  final BackupSyncClient _sync;
+  final PrefsStore _prefs;
 
   bool _busy = false;
   String? _error;
   String _notice = '';
   BackupExportResult? _lastExport;
   BackupImportResult? _lastImport;
+  BackupSyncConfig? _syncConfig;
 
   bool get busy => _busy;
   String? get error => _error;
@@ -31,6 +44,9 @@ class BackupViewModel extends ChangeNotifier {
 
   /// 上一次导入的结果。
   BackupImportResult? get lastImport => _lastImport;
+
+  /// 已保存的电脑同步连接设置；没配过 / 存坏了是 null。
+  BackupSyncConfig? get syncConfig => _syncConfig;
 
   /// 导出整库。失败返回 null，原因在 [error]。
   Future<BackupExportResult?> export() async {
@@ -92,6 +108,59 @@ class BackupViewModel extends ChangeNotifier {
       return null;
     } catch (e) {
       _error = '导入失败：$e';
+      return null;
+    } finally {
+      _busy = false;
+      notifyListeners();
+    }
+  }
+
+  /// 保存「从电脑同步」的连接设置（地址 + 配对码）；不合法返回 false 不落盘。
+  Future<bool> saveSyncConfig({
+    required String baseUrl,
+    required String token,
+  }) async {
+    final config = makeBackupSyncConfig(baseUrl: baseUrl, token: token);
+    if (config == null) return false;
+    _syncConfig = config;
+    await _prefs.write(backupSyncConfigKey, encodeBackupSyncConfig(config));
+    notifyListeners();
+    return true;
+  }
+
+  /// 从电脑拉取备份并合并进本机（只拉不推，不覆盖本机已有记录）。
+  ///
+  /// 走的是和「合并导入」同一个 `BackupService.merge`：词库互补、学习记录
+  /// 去重累加、文章按指纹 / updatedAt 取新，不会因为重复拉取翻倍。
+  Future<BackupImportResult?> pullFromPc() async {
+    final config = _syncConfig;
+    if (config == null) {
+      _error = '先填电脑地址和配对码';
+      _notice = '';
+      notifyListeners();
+      return null;
+    }
+    if (_busy) return null;
+    _busy = true;
+    _error = null;
+    _notice = '';
+    notifyListeners();
+    try {
+      final text = await _sync.fetchBackup(config);
+      final result = await _service.merge(text);
+      _lastImport = result;
+      _notice = result.skipped
+          ? '电脑上这次没有新变化：${result.summary}'
+          : '已从电脑同步：${result.summary}';
+      return result;
+    } on BackupSyncException catch (e) {
+      _error = e.message;
+      return null;
+    } on FormatException {
+      _error = '电脑返回的不是 JSON 备份文件';
+      return null;
+    } catch (e) {
+      _error = '从电脑同步失败：$e';
       return null;
     } finally {
       _busy = false;

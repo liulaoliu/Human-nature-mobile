@@ -4,14 +4,21 @@
          但 main 里没有 —— release 包只合 main，于是装到手机上任何网络请求都
          报 `Failed host lookup`，看起来像 DNS / 网络问题，实际是没权限。 -->
     <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- Android 17（API 37）起访问局域网设备归 ACCESS_LOCAL_NETWORK 管；
+         当前 targetSdk 低于 37 先声明着，升级 targetSdk 时要配运行时申请（见 Flutter 本地网络权限文档）。 -->
+    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK"/>
 
     <!-- 关掉系统级备份（Auto Backup / D2D 迁移）。
          `apiKey` 存在 SharedPreferences（lib/data/prefs_store.dart 的 `ai:config`），
          系统云备份默认开启时会把它带出设备私有存储 —— 那是用户自己付费的 key，
          不能跟着 Google 账号走（33.7）。应用自己有一套导出/导入（备份页），
          换机用它，不依赖系统备份。 -->
+    <!-- 手机同步（lib/services/backup_sync_client.dart）要直连同一热点下电脑的
+         http://<局域网IP>:5180/phone/backup —— 局域网没有证书，Android 9+ 默认禁止
+         明文 HTTP，必须显式放开，否则真机上同步永远报「连不上电脑」。 -->
     <application
         android:allowBackup="false"
+        android:usesCleartextTraffic="true"
         android:label="D哥帮你办"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">

@@ -246,6 +246,7 @@ class DlaoshiApp extends StatelessWidget {
               learning: learning,
               prefsStore: prefs,
             ),
+            prefsStore: prefs,
           ),
         ),
         ChangeNotifierProvider<ShadowingViewModel>(

@@ -148,6 +148,7 @@ void main() {
         learning: learning,
         prefsStore: prefs,
       ),
+      prefsStore: prefs,
     );
     final shadowing = ShadowingViewModel(
       articles: articles,

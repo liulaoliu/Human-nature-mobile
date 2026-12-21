@@ -4,12 +4,17 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:dlaoshi_app/core/learning.dart' show emptyLearning;
 import 'package:dlaoshi_app/data/db/backup_export.dart';
+import 'package:dlaoshi_app/data/prefs_store.dart';
 import 'package:dlaoshi_app/models/vocab.dart';
+import 'package:dlaoshi_app/services/backup_sync_client.dart';
 import 'package:dlaoshi_app/views/backup_page.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'smoke_harness.dart';
 
 /// 假的文件选择器：只回一段内存里的 JSON，不弹系统对话框。
@@ -170,6 +175,72 @@ void main() {
 
     await tester.tap(find.text('取消'));
     await tester.pump();
+
+    await smokeFinish(tester);
+  });
+
+  testWidgets('从电脑同步：设置地址 / 配对码并校验，再拉取合并进库', (tester) async {
+    smokeUseTallScreen(tester);
+    final db = await smokeOpenDb(tester);
+    final prefs = PrefsStore.memory();
+    final mock = MockClient((request) async {
+      expect(request.url.toString(), 'http://192.168.43.9:5180/phone/backup');
+      expect(request.headers['X-Sync-Token'], '654321');
+      return http.Response.bytes(utf8.encode(_tinyBackup()), 200);
+    });
+
+    await smokePump(
+      tester,
+      smokeApp(
+        db,
+        const BackupPage(),
+        prefsStore: prefs,
+        backupSyncClient: BackupSyncClient(client: mock),
+      ),
+    );
+
+    expect(find.text('从电脑同步'), findsOneWidget);
+    expect(find.text('还没设置电脑地址'), findsOneWidget);
+    expect(
+      tester
+          .widget<FilledButton>(find.byKey(const ValueKey('backup-sync-pull')))
+          .onPressed,
+      isNull,
+    );
+
+    await tester.tap(find.byKey(const ValueKey('backup-sync-config')));
+    await tester.pumpAndSettle();
+    expect(find.text('电脑同步设置'), findsOneWidget);
+
+    // 地址不合法：留在弹窗里提示，不关闭。
+    await tester.enterText(find.byKey(const ValueKey('backup-sync-url')), 'http://');
+    await tester.enterText(find.byKey(const ValueKey('backup-sync-token')), '654321');
+    await tester.tap(find.byKey(const ValueKey('backup-sync-save')));
+    await tester.pump();
+    expect(find.text('地址或配对码填得不对'), findsOneWidget);
+    expect(find.text('电脑同步设置'), findsOneWidget);
+
+    // 改成合法地址：保存成功，卡片显示地址，拉取按钮可用。
+    await tester.enterText(
+        find.byKey(const ValueKey('backup-sync-url')), '192.168.43.9:5180');
+    await tester.tap(find.byKey(const ValueKey('backup-sync-save')));
+    await tester.pumpAndSettle();
+    expect(find.text('电脑同步设置'), findsNothing);
+    expect(find.text('电脑：http://192.168.43.9:5180'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('backup-sync-pull')));
+    for (var i = 0; i < 25; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 20)),
+      );
+      await tester.pump();
+    }
+
+    expect(find.textContaining('已从电脑同步'), findsOneWidget);
+    expect(find.text('上一次导入'), findsOneWidget);
+    final library = await tester.runAsync(smokeVocabRepo(db).load);
+    expect(library, isNotNull);
+    expect(library!.items.map((it) => it.word), contains('zephyr'));
 
     await smokeFinish(tester);
   });

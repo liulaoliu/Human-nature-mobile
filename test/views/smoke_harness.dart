@@ -19,6 +19,7 @@ import 'package:dlaoshi_app/data/repositories/vocab_repository.dart';
 import 'package:dlaoshi_app/services/ai_client.dart' show AiReply;
 import 'package:dlaoshi_app/services/article_import_service.dart';
 import 'package:dlaoshi_app/services/backup_service.dart';
+import 'package:dlaoshi_app/services/backup_sync_client.dart';
 import 'package:dlaoshi_app/services/dict_tools_service.dart';
 import 'package:dlaoshi_app/services/shadowing_recorder.dart';
 import 'package:dlaoshi_app/services/tts_audio_cache.dart';
@@ -109,7 +110,8 @@ Widget smokeApp(Database db, Widget home,
     {StudyViewModel? study,
     ThemeViewModel? theme,
     DrillViewModel? quickDrill,
-    PrefsStore? prefsStore}) {
+    PrefsStore? prefsStore,
+    BackupSyncClient? backupSyncClient}) {
   final articles = ArticleRepository(db);
   final vocab = VocabRepository(db);
   final learning = LearningRepository(db);
@@ -206,6 +208,8 @@ Widget smokeApp(Database db, Widget home,
       learning: learning,
       prefsStore: prefs,
     ),
+    syncClient: backupSyncClient,
+    prefsStore: prefs,
   );
   final shadowing = ShadowingViewModel(
     articles: articles,
