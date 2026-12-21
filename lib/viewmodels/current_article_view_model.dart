@@ -13,11 +13,13 @@ library;
 
 import 'package:flutter/foundation.dart';
 
+import '../core/article_order.dart' show bookGroupOf;
 import '../core/current_article.dart';
+import '../core/selected_book.dart';
 import '../data/prefs_store.dart';
 import '../data/repositories/article_repository.dart';
 
-/// 当前文章 + 文章列表的唯一持有者。
+/// 当前文章 + 文章列表的唯一持有者（也记着精读页当前选中哪本书）。
 class CurrentArticleViewModel extends ChangeNotifier {
   CurrentArticleViewModel({
     required ArticleRepository articlesRepo,
@@ -31,6 +33,7 @@ class CurrentArticleViewModel extends ChangeNotifier {
 
   List<ArticleRow> _list = const <ArticleRow>[];
   String? _articleId;
+  String? _selectedBook;
   bool _busy = false;
   String? _error;
 
@@ -53,11 +56,45 @@ class CurrentArticleViewModel extends ChangeNotifier {
   /// 当前文章标题；没选时给一句「还没选文章」（界面直接显示）。
   String get title => article?.title ?? '还没选文章';
 
+  /// 精读页当前选中的书（分组名；「单篇」也算一组）。
+  ///
+  /// null = 多本书又没选过：精读页只提示去选书，不把全部 PDF 的文章摊出来。
+  String? get selectedBook => _selectedBook;
+
   /// 有没有选中一篇（界面据此决定显示正文还是空态）。
   bool get hasArticle => article != null;
 
   bool get busy => _busy;
   String? get error => _error;
+
+  /// 现有文章一共分成哪几本书（与 `groupSavedArticles` 同口径）。
+  List<String> _bookNames() {
+    final names = <String>[];
+    final seen = <String>{};
+    for (final row in _list) {
+      final name = bookGroupOf(row.book);
+      if (seen.add(name)) names.add(name);
+    }
+    return names;
+  }
+
+  String? _bookOfArticle(String? id) {
+    if (id == null) return null;
+    for (final row in _list) {
+      if (row.id == id) return bookGroupOf(row.book);
+    }
+    return null;
+  }
+
+  Future<void> _persistSelectedBook(String? book) async {
+    final store = _store;
+    if (store == null) return;
+    if (book == null) {
+      await store.remove(selectedBookKey);
+    } else {
+      await store.write(selectedBookKey, book);
+    }
+  }
 
   /// 首屏：读列表 + 读回上次选的那篇。
   ///
@@ -78,6 +115,16 @@ class CurrentArticleViewModel extends ChangeNotifier {
       if (saved != null && resolved == null) {
         await _store?.saveCurrentArticleId(null);
       }
+      final savedBook = parseSelectedBook(_store?.read(selectedBookKey));
+      final resolvedBook = resolveSelectedBook(
+        saved: savedBook,
+        currentArticleBook: article?.book,
+        books: _bookNames(),
+      );
+      _selectedBook = resolvedBook;
+      if (savedBook != null && savedBook != resolvedBook) {
+        await _persistSelectedBook(resolvedBook);
+      }
     } catch (e) {
       _error = '读文章列表失败：$e';
     } finally {
@@ -93,15 +140,33 @@ class CurrentArticleViewModel extends ChangeNotifier {
     final next = parseCurrentArticleId(id);
     if (next == _articleId) return false;
     _articleId = next;
+    // 当前文章换了 → 精读页切到它所在的书（新贴的单篇也会切回「单篇」）。
+    final nextBook = _bookOfArticle(next);
+    final bookChanged = nextBook != null && nextBook != _selectedBook;
+    if (bookChanged) _selectedBook = nextBook;
     notifyListeners();
     // 先改内存再落盘：选了就应该立刻生效，写偏好慢不该卡界面。
     await _store?.saveCurrentArticleId(next);
+    if (bookChanged) await _persistSelectedBook(nextBook);
+    return true;
+  }
+
+  /// 换一本正在看的书（null = 清掉选择）；不改当前文章。
+  ///
+  /// 返回是否真的换了：同书重复调用不写盘、不通知。
+  Future<bool> selectBook(String? book) async {
+    final next = parseSelectedBook(book);
+    if (next == _selectedBook) return false;
+    _selectedBook = next;
+    notifyListeners();
+    await _persistSelectedBook(next);
     return true;
   }
 
   /// 重新拉一次列表（新建 / 删除文章后调）。
   ///
   /// 当前那篇不在了就回落成 null —— **不自动选第一篇**（用户明确要 null）。
+  /// 选中的书没了也按 [resolveSelectedBook] 回落。
   Future<void> refresh() async {
     try {
       _list = await _articles.list();
@@ -112,6 +177,15 @@ class CurrentArticleViewModel extends ChangeNotifier {
       if (resolved != _articleId) {
         _articleId = resolved;
         await _store?.saveCurrentArticleId(resolved);
+      }
+      final nextBook = resolveSelectedBook(
+        saved: _selectedBook,
+        currentArticleBook: article?.book,
+        books: _bookNames(),
+      );
+      if (nextBook != _selectedBook) {
+        _selectedBook = nextBook;
+        await _persistSelectedBook(nextBook);
       }
       _error = null;
     } catch (e) {

@@ -73,19 +73,27 @@ URL query 驱动面板（`?p=write&wv=history`）、sticky 吸顶/吸底、hover
 
 **不要照抄 React 组件树**。先想「手机上这件事应该怎么做」，再写 Flutter。
 
-### 精读文章列表按书分组（对齐 Web `articleOrder`）
+### 精读页按书（PDF）过滤：一页只看一本
 
-文章多了（比如整期 Economist 备份上千篇）不能摊成一个平列表：
+文章多了（比如整期 Economist 备份上千篇 / 导入 10 本 PDF）不能在精读页把所有书的文章都摊出来
+（用户 2026-12-21 要求）：
 
 - `lib/core/article_order.dart` 逐函数移植 Web `src/core/articleOrder.ts`：
-  按 `book` 分组（空 / 无书归「单篇」），组名排序把「单篇」固定最后，
-  组内按 `createdAt ?? updatedAt` 从旧到新 → 标题 → id（目录顺序不随 `updatedAt` 漂）。
+  `bookGroupOf` 按 `book` 归组（空 / 无书归「单篇」），`groupSavedArticles` 组按书名排、
+  「单篇」固定最后，组内按 `createdAt ?? updatedAt` 从旧到新 → 标题 → id（目录顺序不随
+  `updatedAt` 漂）；`articlesInBook` 取某一本的文章并按目录顺序排好。
 - 列表行模型 `ArticleRow` 在 `lib/models/article_row.dart`（`article_repository.dart` 继续
   转出兼容旧引用），core 才能在不反向依赖 data 的前提下做分组。
-- `lib/views/articles_page.dart` 与 `lib/views/article_picker.dart` 都把分组摊平成
-  `ListView.builder` 条目（标题行 + 展开的文章行）：书分组默认收起，标题显示
-  `📖 <书名>（N）`，点标题展开 / 收起；`单篇（N）` 固定展开；搜索时强制展开所有分组；
-  列表页定位「本篇」前先自动展开它所在的书组。
+- 精读页（`lib/views/articles_page.dart`）只显示**当前选中书**的文章列表（顶栏下方一条
+  `_BookBar` 显示书名 + 篇数，点它也能换书）。右上角下箭头打开 `lib/views/book_picker.dart`
+  的「选择书籍」面板，那里列出所有书（PDF）与「单篇」并标出当前选的；点一本返回组名。
+- 选中的书记在 `CurrentArticleViewModel.selectedBook`（纯规则在 `lib/core/selected_book.dart`，
+  本机偏好键 `reader:selectedBook`，不进备份）：上次选的还在就用它，不在就跟着当前文章所在的书，
+  只有一本书就选它；多本书又没选过 → null，列表区只提示去右上角选书（**不退回显示全部**）。
+  当前文章换了（选文章 / 粘贴新建的「单篇」/ 别的页面选篇）时选中的书跟着切过去。
+- 列表页搜索只搜当前书里的文章；搜索时不再需要「展开书分组」这套。
+  `article_picker.dart` 的 `pickArticle` 保持不变（精读工作流 / 词库筛选还在用），
+  它是跨书挑单篇的入口。
 
 ### 大块文字要「景深」时，用逐行仿射，别用透视 `Transform`
 

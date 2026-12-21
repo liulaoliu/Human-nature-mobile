@@ -1,4 +1,4 @@
-/// 精读入口：当前文章标题 + 可展开的搜索栏 + 文章列表 + 粘贴新建。
+/// 精读入口：当前文章标题 + 可展开的搜索栏 + 当前选中书的文章列表 + 粘贴新建。
 ///
 /// 只做两件事：把 ViewModel 的状态摆出来、把用户动作转成 ViewModel 调用。
 ///
@@ -6,6 +6,11 @@
 /// 「哪一篇是当前文章」原来只是精读页自己的临时状态，别的模块拿不到。
 /// 现在它是一份全局状态，这一页既是它的**唯一写入方**（选文章 / 新建 / 删篇回落），
 /// 也是它的显示方：标题栏写着「精读 · 当前那篇」，用户一眼知道别的模块会跟哪篇走。
+///
+/// 书（导入的 PDF）也是同一份 VM 记着（用户 2026-12-21 的要求）：
+/// 精读页只显示**当前选中书**的文章列表；右上角下箭头弹出的「选择书籍」面板
+/// （`book_picker.dart`）才列出所有 PDF。多本书又没选过时只提示去选书，
+/// 不把全部 PDF 的文章摊出来。
 library;
 
 import 'package:flutter/material.dart';
@@ -17,7 +22,8 @@ import '../core/article_vocab.dart' show articleVocabCount;
 import '../viewmodels/current_article_view_model.dart';
 import '../viewmodels/reader_view_model.dart';
 import 'article_picker.dart'
-    show ArticleSearchField, articleSearchMatches, pickArticle;
+    show ArticleSearchField, articleSearchMatches;
+import 'book_picker.dart';
 import 'reader_page.dart';
 
 /// 文章列表页。
@@ -42,16 +48,10 @@ class _ArticlesPageState extends State<ArticlesPage> {
   /// 已经定位过的那一篇：同一篇不重复滚（每次 build 都会调一次定位）。
   String _revealedFor = '';
 
-  /// 用户展开的书分组（默认全部收起；「单篇」固定展开，不进这里）。
-  final Set<String> _openGroups = <String>{};
-
   /// 一行的高度，用来在目标行还没建出来时先估算跳转位置。
   ///
   /// 首帧量到的真实值会覆盖它；[ListTile] 标题一行 + 副标题一行的常规高是 72。
   double _tileExtent = 72;
-
-  /// 分组标题固定行高（估位置时按这个加，和 [_GroupHeaderTile] 的 SizedBox 一致）。
-  static const double _groupHeaderExtent = 44;
 
   /// 定位最多试几轮：每轮「跳到估算位置 → 等一帧 → 看目标行建出来没」。
   static const int _revealTries = 6;
@@ -77,34 +77,20 @@ class _ArticlesPageState extends State<ArticlesPage> {
     super.dispose();
   }
 
-  /// 把「本篇」所在的书分组先展开：收起来的话目标行根本不会建出来。
-  void _expandGroupOf(List<(String, List<ArticleRow>)> groups, String? articleId) {
-    if (articleId == null || articleId.isEmpty) return;
-    if (_revealedFor == articleId) return;
-    for (final group in groups) {
-      if (group.$2.any((ArticleRow row) => row.id == articleId)) {
-        _openGroups.add(group.$1);
-        return;
-      }
-    }
-  }
-
   /// 进页面就把「本篇」滚到眼前（用户 m12872：「懒得滑」）。
   ///
   /// 只在「当前文章变了 / 第一次画出列表」时滚一次 —— build 每次都会调它，
   /// 所以用 [_revealedFor] 记住已经定位过哪一篇，避免用户自己滑动后被弹回去。
-  void _revealCurrent(List<Object> entries, String? articleId) {
+  void _revealCurrent(List<ArticleRow> rows, String? articleId) {
     if (articleId == null || articleId.isEmpty) return;
     if (_revealedFor == articleId) return;
-    final index = entries.indexWhere(
-      (Object entry) => entry is ArticleRow && entry.id == articleId,
-    );
-    // 搜出来的列表里没有这一篇（或者列表还没到）就先不动，等下次 build 再试。
+    final index = rows.indexWhere((ArticleRow row) => row.id == articleId);
+    // 当前这篇不在当前书里（或搜索没匹配到）：不动，等切到它所在的书再定位。
     if (index < 0) return;
     _revealedFor = articleId;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      _revealAt(articleId, index, entries, 0);
+      _revealAt(articleId, index, attempt: 0);
     });
   }
 
@@ -112,14 +98,13 @@ class _ArticlesPageState extends State<ArticlesPage> {
   ///
   /// 为什么不能一次 `ensureVisible` 就完事：`ListView.builder` 只建可视区附近的行，
   /// 「本篇」在第 40 篇时它的 Element 根本不存在，拿不到 context。于是先按
-  /// 标题 [_groupHeaderExtent] / 文章 [_tileExtent] 估算偏移 `jumpTo` 过去，
+  /// 行高 [_tileExtent] 估算偏移 `jumpTo` 过去，
   /// 等这一帧建出目标行、下一帧再精确对齐。只重试 [_revealTries] 轮，不是轮询。
   void _revealAt(
     String articleId,
-    int index,
-    List<Object> entries,
-    int attempt,
-  ) {
+    int index, {
+    required int attempt,
+  }) {
     if (!mounted) return;
     final target = _tileKeys[articleId]?.currentContext;
     if (target != null) {
@@ -140,53 +125,21 @@ class _ArticlesPageState extends State<ArticlesPage> {
         break;
       }
     }
-    var before = 0.0;
-    for (var i = 0; i < index && i < entries.length; i++) {
-      before += entries[i] is _GroupHeader ? _groupHeaderExtent : _tileExtent;
-    }
-    final own = index < entries.length && entries[index] is _GroupHeader
-        ? _groupHeaderExtent
-        : _tileExtent;
+    final before = index * _tileExtent;
     final position = _scroll.position;
-    final center = before + own / 2 - position.viewportDimension / 2;
+    final center = before + _tileExtent / 2 - position.viewportDimension / 2;
     final offset = center.clamp(0.0, position.maxScrollExtent);
     if ((offset - position.pixels).abs() < 1) {
       // 跳不动了（已经到底/到顶）说明这一行就在附近，再等一帧看有没有建出来。
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        _revealAt(articleId, index, entries, attempt + 1);
+        _revealAt(articleId, index, attempt: attempt + 1);
       });
       return;
     }
     _scroll.jumpTo(offset);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      _revealAt(articleId, index, entries, attempt + 1);
+      _revealAt(articleId, index, attempt: attempt + 1);
     });
-  }
-
-  /// 把分组摊平成可滚的条目：标题行 + （展开时）文章行。
-  ///
-  /// 摊平后再交给 `ListView.builder`，上千篇也只建可视区附近的行。
-  /// 书分组默认收起（「单篇」固定展开）；搜索时强制所有分组展开（与 Web 同口径）。
-  List<Object> _entriesOf(
-    List<(String, List<ArticleRow>)> groups, {
-    required bool searching,
-  }) {
-    final entries = <Object>[];
-    for (final group in groups) {
-      final name = group.$1;
-      final list = group.$2;
-      final collapsible = name != singleArticleGroup;
-      final expanded =
-          !collapsible || searching || _openGroups.contains(name);
-      entries.add(_GroupHeader(
-        name: name,
-        count: list.length,
-        expanded: expanded,
-        collapsible: collapsible,
-      ));
-      if (expanded) entries.addAll(list);
-    }
-    return entries;
   }
 
   @override
@@ -194,12 +147,19 @@ class _ArticlesPageState extends State<ArticlesPage> {
     final vm = context.watch<ReaderViewModel>();
     final cur = context.watch<CurrentArticleViewModel>();
     final theme = Theme.of(context);
-    final rows = articleSearchMatches(vm.articles, _query.text);
-    final groups = groupSavedArticles(rows);
-    final searching = _query.text.trim().isNotEmpty;
-    _expandGroupOf(groups, cur.articleId);
-    final entries = _entriesOf(groups, searching: searching);
-    _revealCurrent(entries, cur.articleId);
+    final allRows = vm.articles;
+    final groups = groupSavedArticles(allRows);
+    final pickedBook = cur.selectedBook;
+    // 选中的书已不在现有分组里（还没刷新到）时当作没选，不显示空列表误导。
+    final selectedBook = pickedBook != null &&
+            groups.any((group) => group.$1 == pickedBook)
+        ? pickedBook
+        : null;
+    final bookRows = selectedBook == null
+        ? const <ArticleRow>[]
+        : articlesInBook(allRows, selectedBook);
+    final rows = articleSearchMatches(bookRows, _query.text);
+    _revealCurrent(rows, cur.articleId);
     return Scaffold(
       appBar: AppBar(
         title: Row(
@@ -225,16 +185,18 @@ class _ArticlesPageState extends State<ArticlesPage> {
             tooltip: _searching ? '收起搜索' : '搜文章标题',
             isSelected: _searching,
             icon: Icon(_searching ? Icons.search_off : Icons.search),
-            onPressed: () => setState(() {
-              _searching = !_searching;
-              if (!_searching) _query.clear();
-            }),
+            onPressed: selectedBook == null
+                ? null
+                : () => setState(() {
+                      _searching = !_searching;
+                      if (!_searching) _query.clear();
+                    }),
           ),
           IconButton(
             key: const ValueKey('articles-pick'),
-            tooltip: '选文章',
+            tooltip: '选择书籍',
             icon: const Icon(Icons.expand_more),
-            onPressed: vm.articles.isEmpty ? null : () => _pick(context),
+            onPressed: allRows.isEmpty ? null : () => _pickBook(context),
           ),
         ],
       ),
@@ -257,45 +219,39 @@ class _ArticlesPageState extends State<ArticlesPage> {
                 onChanged: (_) => setState(() {}),
               ),
             ),
+          if (selectedBook != null)
+            _BookBar(
+              name: selectedBook,
+              count: bookRows.length,
+              onTap: () => _pickBook(context),
+            ),
           Expanded(
-            child: vm.articles.isEmpty
+            child: allRows.isEmpty
                 ? _EmptyState(textTheme: theme.textTheme)
-                : rows.isEmpty
-                    ? _NoMatch(query: _query.text.trim())
-                    : ListView.builder(
-                        controller: _scroll,
-                        itemCount: entries.length,
-                        itemBuilder: (context, i) {
-                          final entry = entries[i];
-                          if (entry is _GroupHeader) {
-                            return _GroupHeaderTile(
-                              key: ValueKey('article-group-${entry.name}'),
-                              header: entry,
-                              onToggle: entry.collapsible
-                                  ? () => setState(() {
-                                        if (!_openGroups.remove(entry.name)) {
-                                          _openGroups.add(entry.name);
-                                        }
-                                      })
-                                  : null,
-                            );
-                          }
-                          final row = entry as ArticleRow;
-                          return _ArticleTile(
-                            key: _tileKeys.putIfAbsent(
-                              row.id,
-                              () => GlobalKey(),
-                            ),
-                            row: row,
-                            // 生词数按词库的按篇条目算：payload 里的 sentences[].vocab
-                            // 在 Web 导出的备份里全是空的，照它数会显示 0（用户实测）。
-                            wordCount: articleVocabCount(vm.library, row.id),
-                            current: row.id == cur.articleId,
-                            onOpen: () => _open(context, row.id),
-                            onRemove: () => _remove(context, row.id),
-                          );
-                        },
-                      ),
+                : selectedBook == null
+                    ? _NoBookSelected(onPick: () => _pickBook(context))
+                    : rows.isEmpty
+                        ? _NoMatch(query: _query.text.trim())
+                        : ListView.builder(
+                            controller: _scroll,
+                            itemCount: rows.length,
+                            itemBuilder: (context, i) {
+                              final row = rows[i];
+                              return _ArticleTile(
+                                key: _tileKeys.putIfAbsent(
+                                  row.id,
+                                  () => GlobalKey(),
+                                ),
+                                row: row,
+                                // 生词数按词库的按篇条目算：payload 里的 sentences[].vocab
+                                // 在 Web 导出的备份里全是空的，照它数会显示 0（用户实测）。
+                                wordCount: articleVocabCount(vm.library, row.id),
+                                current: row.id == cur.articleId,
+                                onOpen: () => _open(context, row.id),
+                                onRemove: () => _remove(context, row.id),
+                              );
+                            },
+                          ),
           ),
         ],
       ),
@@ -323,26 +279,27 @@ class _ArticlesPageState extends State<ArticlesPage> {
     await vm.loadArticles();
   }
 
-  Future<void> _pick(BuildContext context) async {
+  /// 右上角下箭头：打开「选择书籍」面板（列出所有 PDF），选中后精读页只看这本。
+  Future<void> _pickBook(BuildContext context) async {
     final cur = context.read<CurrentArticleViewModel>();
     final vm = context.read<ReaderViewModel>();
-    final id = await pickArticle(
+    final name = await pickBook(
       context,
       articles: vm.articles,
-      currentId: cur.articleId,
-      library: vm.library,
+      currentBook: cur.selectedBook,
     );
-    if (id == null || !context.mounted) return;
-    if (id == cur.articleId) {
-      // 已经是当前那篇：直接进阅读页，不重复写盘。
-      await vm.openArticle(id);
-      if (!context.mounted || vm.current == null) return;
-      await Navigator.of(context).push(
-        MaterialPageRoute<void>(builder: (_) => const ReaderPage()),
-      );
-      return;
-    }
-    await _select(context, id);
+    if (name == null || !context.mounted) return;
+    final changed = await cur.selectBook(name);
+    if (!context.mounted || !changed) return;
+    // 换书：清掉搜索、旧书的定位记录与行 key，回到新书顶部；
+    // 当前篇若在新书里，_revealCurrent 会把它滚到眼前。
+    _query.clear();
+    _revealedFor = '';
+    _tileKeys.clear();
+    if (_scroll.hasClients) _scroll.jumpTo(0);
+    setState(() {
+      _searching = false;
+    });
   }
 
   Future<void> _remove(BuildContext context, String id) async {
@@ -378,70 +335,97 @@ class _ArticlesPageState extends State<ArticlesPage> {
   }
 }
 
-/// 分组标题的展示数据（摊平列表用）。
-class _GroupHeader {
-  const _GroupHeader({
+/// 当前选中书的栏：`📖 <书名>` + 篇数；点一下也能重新选书。
+class _BookBar extends StatelessWidget {
+  const _BookBar({
     required this.name,
     required this.count,
-    required this.expanded,
-    required this.collapsible,
+    required this.onTap,
   });
 
   final String name;
   final int count;
-  final bool expanded;
-  final bool collapsible;
-}
-
-/// 书分组标题行：`📖 <书名>（N）` / `单篇（N）`，可点收起 / 展开。
-class _GroupHeaderTile extends StatelessWidget {
-  const _GroupHeaderTile({
-    super.key,
-    required this.header,
-    this.onToggle,
-  });
-
-  final _GroupHeader header;
-  final VoidCallback? onToggle;
+  final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final label = header.name == singleArticleGroup
-        ? '${header.name}（${header.count}）'
-        : '📖 ${header.name}（${header.count}）';
+    final isSingle = name == singleArticleGroup;
     return Material(
       color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.5),
       child: InkWell(
-        onTap: onToggle,
-        child: SizedBox(
-          height: _ArticlesPageState._groupHeaderExtent,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: Row(
-              children: [
-                if (header.collapsible) ...[
-                  Icon(
-                    header.expanded ? Icons.expand_more : Icons.chevron_right,
-                    size: 20,
+        key: const ValueKey('articles-book-bar'),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+          child: Row(
+            children: [
+              Icon(
+                isSingle ? Icons.article_outlined : Icons.menu_book_outlined,
+                size: 18,
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  isSingle ? singleArticleGroup : '📖 $name',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.labelLarge?.copyWith(
                     color: theme.colorScheme.onSurfaceVariant,
-                  ),
-                  const SizedBox(width: 4),
-                ],
-                Expanded(
-                  child: Text(
-                    label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.labelLarge?.copyWith(
-                      color: theme.colorScheme.onSurfaceVariant,
-                      fontWeight: FontWeight.w600,
-                    ),
+                    fontWeight: FontWeight.w600,
                   ),
                 ),
-              ],
-            ),
+              ),
+              Text(
+                '共 $count 篇',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ],
           ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 多本书还没选过：只提示去选书，不把全部 PDF 的文章摊出来。
+class _NoBookSelected extends StatelessWidget {
+  const _NoBookSelected({required this.onPick});
+
+  final VoidCallback onPick;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(32),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.menu_book_outlined,
+              size: 48,
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+            const SizedBox(height: 12),
+            Text('还没有选择书籍', style: theme.textTheme.titleMedium),
+            const SizedBox(height: 6),
+            Text(
+              '点右上角箭头选一本 PDF，这里只显示这本书的文章。',
+              textAlign: TextAlign.center,
+              style: theme.textTheme.bodySmall,
+            ),
+            const SizedBox(height: 12),
+            FilledButton.tonal(
+              key: const ValueKey('articles-book-empty-pick'),
+              onPressed: onPick,
+              child: const Text('选择书籍'),
+            ),
+          ],
         ),
       ),
     );

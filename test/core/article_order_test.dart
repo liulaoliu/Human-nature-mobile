@@ -82,6 +82,31 @@ void main() {
     });
   });
 
+  group('bookGroupOf / articlesInBook', () {
+    test('[Dart] 空串 / null 归「单篇」', () {
+      expect(bookGroupOf(null), singleArticleGroup);
+      expect(bookGroupOf(''), singleArticleGroup);
+      expect(bookGroupOf('Book A'), 'Book A');
+    });
+
+    test('[Dart] 只取选中书的文章并按目录顺序排好，不改原列表', () {
+      final input = [
+        _a('a2', book: 'Book A', createdAt: '2026-10-02T00:00:00.000Z'),
+        _a('z1', book: 'Book Z', createdAt: '2026-10-01T00:00:00.000Z'),
+        _a('a1', book: 'Book A', createdAt: '2026-10-01T00:00:00.000Z'),
+        _a('loose'),
+      ];
+      final a = articlesInBook(input, 'Book A');
+      expect(a.map((x) => x.id).toList(), ['a1', 'a2']);
+      expect(
+        articlesInBook(input, singleArticleGroup).map((x) => x.id).toList(),
+        ['loose'],
+      );
+      expect(articlesInBook(input, 'Book Z').map((x) => x.id).toList(), ['z1']);
+      expect(input.map((x) => x.id).toList(), ['a2', 'z1', 'a1', 'loose']);
+    });
+  });
+
   group('compareSavedArticles', () {
     test('[Web] 建立时间优先，时间相同才看标题 / id', () {
       expect(

@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import 'package:dlaoshi_app/core/current_article.dart';
+import 'package:dlaoshi_app/core/selected_book.dart' show selectedBookKey;
 import 'package:dlaoshi_app/data/db/migrations.dart';
 import 'package:dlaoshi_app/data/prefs_store.dart';
 import 'package:dlaoshi_app/data/repositories/article_repository.dart';
@@ -18,10 +19,11 @@ void main() {
   late ArticleRepository articles;
   late PrefsStore store;
 
-  Future<String> seed(String title) async {
+  Future<String> seed(String title, {String? book}) async {
     final saved = await ArticleImportService(articles).createFromText(
       title: title,
       raw: 'Global growth slowed down. The outlook is uncertain.',
+      book: book,
     );
     return saved!.id;
   }
@@ -126,9 +128,88 @@ void main() {
     });
   });
 
+  group('精读页选中的书', () {
+    test('多本书又没选过：selectedBook 是 null（不退回显示全部）', () async {
+      await seed('A1', book: 'Book A');
+      await seed('Z1', book: 'Book Z');
+      final vm = CurrentArticleViewModel(articlesRepo: articles, prefsStore: store);
+      await vm.bootstrap();
+      expect(vm.selectedBook, isNull);
+      vm.dispose();
+    });
+
+    test('只有「单篇」的库：自动选中单篇', () async {
+      await seed('Loose');
+      final vm = CurrentArticleViewModel(articlesRepo: articles, prefsStore: store);
+      await vm.bootstrap();
+      expect(vm.selectedBook, '单篇');
+      vm.dispose();
+    });
+
+    test('选书：内存立刻生效、落盘；新实例读得回来', () async {
+      await seed('A1', book: 'Book A');
+      await seed('Z1', book: 'Book Z');
+      final vm = CurrentArticleViewModel(articlesRepo: articles, prefsStore: store);
+      await vm.bootstrap();
+      expect(await vm.selectBook('Book Z'), isTrue);
+      expect(vm.selectedBook, 'Book Z');
+      expect(store.read(selectedBookKey), 'Book Z');
+      expect(await vm.selectBook('Book Z'), isFalse);
+
+      final again = CurrentArticleViewModel(articlesRepo: articles, prefsStore: store);
+      await again.bootstrap();
+      expect(again.selectedBook, 'Book Z');
+      again.dispose();
+      vm.dispose();
+    });
+
+    test('老数据只有当前文章没有选书：跟着当前文章所在的书', () async {
+      final a = await seed('A1', book: 'Book A');
+      await seed('Z1', book: 'Book Z');
+      await store.saveCurrentArticleId(a);
+      final vm = CurrentArticleViewModel(articlesRepo: articles, prefsStore: store);
+      await vm.bootstrap();
+      expect(vm.selectedBook, 'Book A');
+      vm.dispose();
+    });
+
+    test('选一篇（含新建单篇）：选中的书跟着切到它所在的书', () async {
+      await seed('A1', book: 'Book A');
+      await seed('Z1', book: 'Book Z');
+      final vm = CurrentArticleViewModel(articlesRepo: articles, prefsStore: store);
+      await vm.bootstrap();
+      await vm.selectBook('Book A');
+      final z = await seed('Z1', book: 'Book Z');
+      await vm.refresh();
+      expect(await vm.select(z), isTrue);
+      expect(vm.selectedBook, 'Book Z');
+      expect(store.read(selectedBookKey), 'Book Z');
+
+      final loose = await seed('Loose');
+      await vm.refresh();
+      await vm.select(loose);
+      expect(vm.selectedBook, '单篇');
+      vm.dispose();
+    });
+
+    test('选中的书被删光：refresh 回落（跟着当前文章 / 只剩一本 / null）', () async {
+      final a = await seed('A1', book: 'Book A');
+      await seed('Z1', book: 'Book Z');
+      final vm = CurrentArticleViewModel(articlesRepo: articles, prefsStore: store);
+      await vm.bootstrap();
+      await vm.selectBook('Book A');
+      await ArticleRepository(db).remove(a);
+      await vm.refresh();
+      // Book A 没了、当前文章也没有：只剩 Book Z 一本 → 自动选 Book Z。
+      expect(vm.selectedBook, 'Book Z');
+      vm.dispose();
+    });
+  });
+
   group('键名', () {
     test('偏好键与 core 里的常量一致', () {
       expect(currentArticleKey, 'reader:currentArticle');
+      expect(selectedBookKey, 'reader:selectedBook');
     });
   });
 }

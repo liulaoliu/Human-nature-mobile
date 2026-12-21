@@ -18,13 +18,15 @@ export '../models/article_row.dart' show ArticleRow;
 /// 「没归到某本书」的兜底分组名（同时也是选择器里的固定分组）。
 const String singleArticleGroup = '单篇';
 
+/// 一篇文章归到哪本书：空 / 无书归「单篇」（分组、筛选共用的唯一口径）。
+String bookGroupOf(String? book) =>
+    (book == null || book.isEmpty) ? singleArticleGroup : book;
+
 /// 按书分组；每组内按 [compareSavedArticles] 排序，组按书名排、「单篇」固定最后。
 List<(String, List<ArticleRow>)> groupSavedArticles(List<ArticleRow> saved) {
   final map = <String, List<ArticleRow>>{};
   for (final a in saved) {
-    final book =
-        (a.book == null || a.book!.isEmpty) ? singleArticleGroup : a.book!;
-    (map[book] ??= <ArticleRow>[]).add(a);
+    (map[bookGroupOf(a.book)] ??= <ArticleRow>[]).add(a);
   }
   final groups = <(String, List<ArticleRow>)>[
     for (final entry in map.entries) (entry.key, entry.value),
@@ -39,6 +41,18 @@ List<(String, List<ArticleRow>)> groupSavedArticles(List<ArticleRow> saved) {
     return a.$1.compareTo(b.$1);
   });
   return groups;
+}
+
+/// 某一本书（[book] 是 [groupSavedArticles] 的组名）里的文章，按目录顺序排好。
+///
+/// 精读页选中一本书后只显示这一份；不修改传入列表。
+List<ArticleRow> articlesInBook(List<ArticleRow> saved, String book) {
+  final out = [
+    for (final row in saved)
+      if (bookGroupOf(row.book) == book) row,
+  ];
+  out.sort(compareSavedArticles);
+  return out;
 }
 
 /// 目录里的先后：建立时间 → 标题 → id（后两项只是稳定兜底）。

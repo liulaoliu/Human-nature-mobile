@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:dlaoshi_app/data/repositories/article_repository.dart';
+import 'package:dlaoshi_app/data/prefs_store.dart';
 import 'package:dlaoshi_app/models/vocab.dart';
 import 'package:dlaoshi_app/services/article_import_service.dart';
 import 'package:dlaoshi_app/views/articles_page.dart';
@@ -57,6 +58,7 @@ void main() {
       await tester.pump();
     }
     // 路由动画 220ms。
+    await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.byType(ReaderPage), findsOneWidget);
     // 全局当前文章已经指向这一篇（别的模块据此拿「本篇」）。
@@ -98,7 +100,7 @@ void main() {
     expect(find.text('Beta story'), findsOneWidget);
   });
 
-  testWidgets('文章按书分组：书名排序、书组默认收起可展开、搜索时全展开，单篇固定展开',
+  testWidgets('多本书没选过：精读页不摊出所有 PDF；箭头面板列出所有书，选一本只看这本',
       (tester) async {
     smokeUseTallScreen(tester);
     final db = await smokeOpenDb(tester);
@@ -135,65 +137,193 @@ void main() {
     );
     await tester.pump();
 
-    expect(find.text('📖 Book A（2）'), findsOneWidget);
-    expect(find.text('📖 Book Z（1）'), findsOneWidget);
-    expect(find.text('单篇（1）'), findsOneWidget);
-    expect(
-      tester.getTopLeft(find.text('📖 Book A（2）')).dy,
-      lessThan(tester.getTopLeft(find.text('📖 Book Z（1）')).dy),
-    );
-    expect(
-      tester.getTopLeft(find.text('📖 Book Z（1）')).dy,
-      lessThan(tester.getTopLeft(find.text('单篇（1）')).dy),
-    );
-
-    // 书分组默认收起，只有单篇固定展开。
+    // 多本书又没选过：不把三组的文章都摊出来，只提示点右上角选书。
+    expect(find.text('还没有选择书籍'), findsOneWidget);
     expect(find.text('Alpha 1'), findsNothing);
-    expect(find.text('Alpha 2'), findsNothing);
     expect(find.text('Zeta 1'), findsNothing);
-    expect(find.text('Loose 1'), findsOneWidget);
+    expect(find.text('Loose 1'), findsNothing);
+    expect(find.textContaining('📖'), findsNothing);
 
-    // 点书标题展开，再点收起。
-    await tester.tap(find.byKey(const ValueKey('article-group-Book A')));
+    // 右上角箭头打开「选择书籍」：列出所有 PDF 与「单篇」（搜索按钮此时禁用）。
+    await tester.tap(find.byKey(const ValueKey('articles-pick')));
     await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('选择书籍'), findsWidgets);
+    expect(find.byKey(const ValueKey('pick-book-Book A')), findsOneWidget);
+    expect(find.byKey(const ValueKey('pick-book-Book Z')), findsOneWidget);
+    expect(find.byKey(const ValueKey('pick-book-单篇')), findsOneWidget);
+    // 选书面板只列书，不列文章标题。
+    expect(find.text('Alpha 1'), findsNothing);
+    expect(find.text('Zeta 1'), findsNothing);
+
+    // 选 Book A：面板关掉，精读页只显示 Book A 的文章。
+    await tester.tap(find.byKey(const ValueKey('pick-book-Book A')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('📖 Book A'), findsOneWidget);
+    expect(find.text('共 2 篇'), findsOneWidget);
     expect(find.text('Alpha 1'), findsOneWidget);
     expect(find.text('Alpha 2'), findsOneWidget);
     expect(find.text('Zeta 1'), findsNothing);
+    expect(find.text('Loose 1'), findsNothing);
+    expect(find.text('还没有选择书籍'), findsNothing);
 
-    await tester.tap(find.byKey(const ValueKey('article-group-Book A')));
+    // 再打开面板：当前书打勾；选 Book Z 就只显示 Book Z 的文章。
+    await tester.tap(find.byKey(const ValueKey('articles-pick')));
     await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('pick-book-Book A')),
+        matching: find.byIcon(Icons.check_circle),
+      ),
+      findsOneWidget,
+    );
+    await tester.tap(find.byKey(const ValueKey('pick-book-Book Z')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('📖 Book Z'), findsOneWidget);
+    expect(find.text('共 1 篇'), findsOneWidget);
+    expect(find.text('Zeta 1'), findsOneWidget);
     expect(find.text('Alpha 1'), findsNothing);
     expect(find.text('Alpha 2'), findsNothing);
+    expect(find.text('Loose 1'), findsNothing);
 
-    // 单篇固定展开。
-    await tester.tap(find.byKey(const ValueKey('article-group-单篇')));
+    // 选「单篇」：只显示没归书的文章。
+    await tester.tap(find.byKey(const ValueKey('articles-pick')));
     await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.tap(find.byKey(const ValueKey('pick-book-单篇')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('单篇'), findsOneWidget);
+    expect(find.text('共 1 篇'), findsOneWidget);
     expect(find.text('Loose 1'), findsOneWidget);
+    expect(find.text('Alpha 1'), findsNothing);
+    expect(find.text('Zeta 1'), findsNothing);
 
-    // 展开另一本书，后面验证搜索清空后会恢复它原来的展开状态。
-    await tester.tap(find.byKey(const ValueKey('article-group-Book Z')));
+    await smokeFinish(tester);
+  });
+
+  testWidgets('搜索只搜当前选中书里的文章，点书栏也能重新选书', (tester) async {
+    smokeUseTallScreen(tester);
+    final db = await smokeOpenDb(tester);
+    await tester.runAsync(() async {
+      final svc = ArticleImportService(ArticleRepository(db));
+      await svc.createFromText(
+        raw: 'Alpha one.',
+        title: 'Alpha 1',
+        book: 'Book A',
+        now: DateTime.utc(2026, 10, 1),
+      );
+      await svc.createFromText(
+        raw: 'Beta two.',
+        title: 'Beta 2',
+        book: 'Book A',
+        now: DateTime.utc(2026, 10, 2),
+      );
+      await svc.createFromText(
+        raw: 'Zeta one.',
+        title: 'Zeta 1',
+        book: 'Book Z',
+        now: DateTime.utc(2026, 10, 1),
+      );
+    });
+
+    await smokePump(tester, smokeApp(db, const ArticlesPage()));
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 60)),
+    );
     await tester.pump();
-    expect(find.text('Zeta 1'), findsOneWidget);
 
-    // 搜索强制展开被收起的分组。
+    // 点书栏也能打开选择书籍面板。
+    // 先用右上角箭头选 Book A。
+    await tester.tap(find.byKey(const ValueKey('articles-pick')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.tap(find.byKey(const ValueKey('pick-book-Book A')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('📖 Book A'), findsOneWidget);
+
     await tester.tap(find.byKey(const ValueKey('articles-search-toggle')));
     await tester.pump();
     await tester.enterText(find.byType(TextField), 'Alpha');
     await tester.pump();
     expect(find.text('Alpha 1'), findsOneWidget);
-    expect(find.text('Alpha 2'), findsOneWidget);
+    expect(find.text('Beta 2'), findsNothing);
+
+    // 另一本书里的标题在当前书的搜索里搜不到（不越书搜全库）。
+    await tester.enterText(find.byType(TextField), 'Zeta');
+    await tester.pump();
+    expect(find.text('没有标题匹配「Zeta」。'), findsOneWidget);
     expect(find.text('Zeta 1'), findsNothing);
 
-    // 清空搜索后恢复原来的收起状态：Book A 仍收起，Book Z 仍展开。
-    await tester.enterText(find.byType(TextField), '');
+    // 点书栏换到 Book Z：搜索被清掉，列表只显示 Book Z 的文章。
+    await tester.tap(find.byKey(const ValueKey('articles-book-bar')));
     await tester.pump();
-    expect(find.text('Alpha 1'), findsNothing);
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.tap(find.byKey(const ValueKey('pick-book-Book Z')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('📖 Book Z'), findsOneWidget);
     expect(find.text('Zeta 1'), findsOneWidget);
+    expect(find.text('Alpha 1'), findsNothing);
+    expect(find.byType(TextField), findsNothing);
 
     await smokeFinish(tester);
   });
 
-  testWidgets('当前篇在书分组里：定位时自动展开所在书组，其余书组默认收起',
+  testWidgets('选中的书记在本机偏好里：重开精读页还是那本书', (tester) async {
+    smokeUseTallScreen(tester);
+    final db = await smokeOpenDb(tester);
+    await tester.runAsync(() async {
+      final svc = ArticleImportService(ArticleRepository(db));
+      await svc.createFromText(
+        raw: 'Alpha one.',
+        title: 'Alpha 1',
+        book: 'Book A',
+        now: DateTime.utc(2026, 10, 1),
+      );
+      await svc.createFromText(
+        raw: 'Zeta one.',
+        title: 'Zeta 1',
+        book: 'Book Z',
+        now: DateTime.utc(2026, 10, 1),
+      );
+    });
+
+    final store = PrefsStore.memory();
+    await smokePump(tester, smokeApp(db, const ArticlesPage(), prefsStore: store));
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 60)),
+    );
+    await tester.pump();
+
+    await tester.tap(find.byKey(const ValueKey('articles-pick')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.tap(find.byKey(const ValueKey('pick-book-Book Z')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('Zeta 1'), findsOneWidget);
+
+    // 关掉页面再开一次（同一个偏好存储）：仍停在 Book Z。
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+    await smokePump(tester, smokeApp(db, const ArticlesPage(), prefsStore: store));
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 60)),
+    );
+    await tester.pump();
+    expect(find.text('📖 Book Z'), findsOneWidget);
+    expect(find.text('Zeta 1'), findsOneWidget);
+    expect(find.text('Alpha 1'), findsNothing);
+
+    await smokeFinish(tester);
+  });
+
+  testWidgets('当前篇在书分组里：进页面自动选中它所在的书，其余书不显示',
       (tester) async {
     smokeUseTallScreen(tester);
     final db = await smokeOpenDb(tester);
@@ -216,14 +346,14 @@ void main() {
     });
 
     await smokePump(tester, smokeApp(db, const ArticlesPage()));
-    // 模拟页面已打开后再切到某一篇（当前篇变化触发列表重建）。
+    // 模拟页面已打开后再切到某一篇（当前篇变化触发精读页跟着切书）。
     await tester.runAsync(() => smokeCurrent.select(targetId));
     await tester.pump();
 
-    expect(find.text('📖 Book A（1）'), findsOneWidget);
-    expect(find.text('📖 Book Z（1）'), findsOneWidget);
-    expect(find.text('Alpha 1'), findsNothing);
+    expect(find.text('📖 Book Z'), findsOneWidget);
     expect(find.text('Zeta 1'), findsOneWidget);
+    expect(find.text('Alpha 1'), findsNothing);
+    expect(find.text('📖 Book A'), findsNothing);
 
     await smokeFinish(tester);
   });
@@ -264,6 +394,7 @@ void main() {
     await tester.runAsync(
       () => Future<void>.delayed(const Duration(milliseconds: 60)),
     );
+    await tester.pump();
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     // payload 里 sentences[].vocab 是空的（Web 备份就是这样），
