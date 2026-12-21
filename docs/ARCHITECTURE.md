@@ -297,9 +297,9 @@ PC（Web 版）点「导出备份」→ economist-backup-2026-11-08.json
 
 ```
 PC（常驻服务）                              手机 App
-server/lanSync.ts                          设置 → 备份 →「从电脑同步」
+server/lanSync.ts                          首页右上角「从电脑更新」/ 设置 → 备份 →「从电脑同步」
   独立端口 5180（不动 5173）                填电脑地址 + 配对码（存本机偏好 `backup:sync`）
-  GET /phone/backup + X-Sync-Token  ──────▶ BackupSyncClient.fetchBackup
+  GET /phone/backup + X-Sync-Token  ──────▶ BackupSyncClient.fetchBackup（流式回调进度）
   现拼标准备份 JSON（phoneBackup.ts）        → BackupService.merge（守卫 + 幂等合并 + 账本）
 ```
 
@@ -312,10 +312,16 @@ server/lanSync.ts                          设置 → 备份 →「从电脑同�
   同步端口起不来只打日志，不影响主服务。浏览器 localStorage 的 `readGoal` / `goalMemo` /
   `productionDraft` 不在 SQLite，同步备份不带（缺省键合法）。
 - **手机端**：`core/backup_sync.dart` 纯函数清洗地址（没写 scheme 补 `http://`、拒路径 / 查询）
-  与配对码、编解码偏好；`services/backup_sync_client.dart` 只负责 HTTP 与错误人话化
-  （401 配对码 / 404 地址 / 超时 / 非 JSON），拿到文本后调用现有 `BackupService.merge`，
-  不另写解析或落库。`BackupViewModel.pullFromPc()` 复用 `busy` / `error` / `notice` / `lastImport`，
-  UI 在备份页「从电脑同步」卡片：设置电脑地址弹窗（校验失败留在弹窗提示）+ 拉取按钮。
+  与配对码、编解码偏好，并定义进度快照 `BackupSyncProgress`（下载 / 合并阶段、已收字节、
+  总长未知时只显示字节数不给假百分比）；`services/backup_sync_client.dart` 只负责 HTTP
+  与错误人话化（401 配对码 / 404 地址 / 超时 / 断流 / 非 JSON），流式收包并回报进度，
+  拿到文本后调用现有 `BackupService.merge`，不另写解析或落库。
+  `BackupViewModel.pullFromPc()` 复用 `busy` / `error` / `notice` / `lastImport`，另暴露
+  `syncProgress`（下载 → 合并 → 结束清空）。入口两处共用同一套弹窗与进度条：
+  - 首页 AppBar 右上角「从电脑更新」：没配过先弹设置框，配好直接拉取；拉取中按钮转圈并
+    在正文顶部显示进度，结束后 SnackBar 报结果；
+  - 备份页「从电脑同步」卡片：设置电脑地址弹窗（`views/backup_sync_dialog.dart`，校验失败
+    留在弹窗提示）+ 拉取按钮；拉取中在顶部显示进度条（`widgets/backup_sync_progress_view.dart`）。
   `AndroidManifest.xml` 必须保留 `android:usesCleartextTraffic="true"`：局域网同步走明文 HTTP，
   Android 9+ 默认拦掉（AI 客户端等其它网络调用在 main manifest 也依赖 INTERNET 权限）。
   Android 17（API 37）起还涉及 `ACCESS_LOCAL_NETWORK`（已声明；升级 targetSdk 37 时需补运行时申请）。

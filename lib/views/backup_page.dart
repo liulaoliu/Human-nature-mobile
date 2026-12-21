@@ -5,7 +5,6 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show rootBundle;
-import '../widgets/status_bar.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
 import 'package:share_plus/share_plus.dart';
@@ -14,6 +13,9 @@ import '../core/backup_parse.dart';
 import '../core/backup_sync.dart';
 import '../services/backup_service.dart';
 import '../viewmodels/backup_view_model.dart';
+import '../widgets/backup_sync_progress_view.dart';
+import '../widgets/status_bar.dart';
+import 'backup_sync_dialog.dart';
 
 /// 开发用的真数据样本：一份完整备份 JSON（约 33MB）。
 ///
@@ -43,7 +45,10 @@ class _BackupPageState extends State<BackupPage> {
         child: Column(
           children: [
             if (vm.error != null) StatusBar.error(message: vm.error!),
-            if (vm.busy) const LinearProgressIndicator(),
+            if (vm.syncProgress != null)
+              BackupSyncProgressView(progress: vm.syncProgress!)
+            else if (vm.busy)
+              const LinearProgressIndicator(),
             if (vm.notice.isNotEmpty)
               StatusBar.notice(message: vm.notice, onClose: vm.clearNotice),
             Expanded(
@@ -90,15 +95,7 @@ class _BackupPageState extends State<BackupPage> {
   }
 
   Future<void> _configureSync(BackupViewModel vm) async {
-    await showDialog<void>(
-      context: context,
-      builder: (BuildContext ctx) => _SyncConfigDialog(
-        initialUrl: vm.syncConfig?.baseUrl ?? '',
-        initialToken: vm.syncConfig?.token ?? '',
-        onSave: (String url, String token) =>
-            vm.saveSyncConfig(baseUrl: url, token: token),
-      ),
-    );
+    await showBackupSyncConfigDialog(context, vm);
   }
 
   Future<void> _export(BackupViewModel vm) async {
@@ -329,117 +326,13 @@ class _SyncCard extends StatelessWidget {
                   key: const ValueKey('backup-sync-pull'),
                   onPressed: busy || cfg == null ? null : onPull,
                   icon: const Icon(Icons.cloud_download_outlined),
-                  label: const Text('从电脑拉取'),
+                  label: const Text('从电脑拉取（更新）'),
                 ),
               ],
             ),
           ],
         ),
       ),
-    );
-  }
-}
-
-/// 填电脑地址 + 配对码的弹窗（保存时才校验，错了留在弹窗里提示）。
-class _SyncConfigDialog extends StatefulWidget {
-  const _SyncConfigDialog({
-    required this.initialUrl,
-    required this.initialToken,
-    required this.onSave,
-  });
-
-  final String initialUrl;
-  final String initialToken;
-  final Future<bool> Function(String baseUrl, String token) onSave;
-
-  @override
-  State<_SyncConfigDialog> createState() => _SyncConfigDialogState();
-}
-
-class _SyncConfigDialogState extends State<_SyncConfigDialog> {
-  late final TextEditingController _url;
-  late final TextEditingController _token;
-  bool _saving = false;
-  String? _error;
-
-  @override
-  void initState() {
-    super.initState();
-    _url = TextEditingController(text: widget.initialUrl);
-    _token = TextEditingController(text: widget.initialToken);
-  }
-
-  @override
-  void dispose() {
-    _url.dispose();
-    _token.dispose();
-    super.dispose();
-  }
-
-  Future<void> _save() async {
-    if (_saving) return;
-    setState(() {
-      _saving = true;
-      _error = null;
-    });
-    final ok = await widget.onSave(_url.text, _token.text);
-    if (!mounted) return;
-    if (!ok) {
-      setState(() {
-        _saving = false;
-        _error = '地址或配对码填得不对';
-      });
-      return;
-    }
-    Navigator.of(context).pop();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      title: const Text('电脑同步设置'),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          TextField(
-            key: const ValueKey('backup-sync-url'),
-            controller: _url,
-            keyboardType: TextInputType.url,
-            decoration: const InputDecoration(
-              labelText: '电脑地址',
-              hintText: '例如 192.168.43.123:5180',
-              helperText: '只填 IP:端口 就行，http:// 会自动补',
-            ),
-          ),
-          const SizedBox(height: 12),
-          TextField(
-            key: const ValueKey('backup-sync-token'),
-            controller: _token,
-            decoration: const InputDecoration(
-              labelText: '配对码',
-              hintText: '电脑上运行 npm run lan:info 查看',
-            ),
-          ),
-          if (_error != null) ...<Widget>[
-            const SizedBox(height: 10),
-            Text(
-              _error!,
-              style: TextStyle(color: Theme.of(context).colorScheme.error),
-            ),
-          ],
-        ],
-      ),
-      actions: <Widget>[
-        TextButton(
-          onPressed: _saving ? null : () => Navigator.of(context).pop(),
-          child: const Text('取消'),
-        ),
-        FilledButton(
-          key: const ValueKey('backup-sync-save'),
-          onPressed: _saving ? null : _save,
-          child: const Text('保存'),
-        ),
-      ],
     );
   }
 }

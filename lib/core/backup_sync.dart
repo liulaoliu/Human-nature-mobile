@@ -69,8 +69,8 @@ BackupSyncConfig? makeBackupSyncConfig({
 
 /// 配置 → 偏好里存的 JSON 文本。
 String encodeBackupSyncConfig(BackupSyncConfig config) => jsonEncode(
-      <String, Object?>{'baseUrl': config.baseUrl, 'token': config.token},
-    );
+  <String, Object?>{'baseUrl': config.baseUrl, 'token': config.token},
+);
 
 /// 偏好里的 JSON → 配置；没存过 / 存坏了 / 字段不对一律返回 null（丢了重填）。
 BackupSyncConfig? parseBackupSyncConfig(String? raw) {
@@ -91,3 +91,63 @@ BackupSyncConfig? parseBackupSyncConfig(String? raw) {
 /// 拉取备份的完整 URL：`<baseUrl>/phone/backup`。
 Uri backupSyncUri(BackupSyncConfig config) =>
     Uri.parse('${config.baseUrl}$backupSyncPath');
+
+/// 从电脑同步当前进行到哪一步。
+enum BackupSyncStage { downloading, merging }
+
+/// 从电脑同步（下载 + 合并）的进度快照：不可变，由 ViewModel 更新给界面。
+class BackupSyncProgress {
+  const BackupSyncProgress.downloading({
+    this.receivedBytes = 0,
+    this.totalBytes,
+  }) : stage = BackupSyncStage.downloading;
+
+  const BackupSyncProgress.merging()
+    : stage = BackupSyncStage.merging,
+      receivedBytes = 0,
+      totalBytes = null;
+
+  final BackupSyncStage stage;
+
+  /// 下载阶段已收到的字节数。
+  final int receivedBytes;
+
+  /// 预期字节数；未知 / 远端压缩（实际收到的是解压后字节）时为 null。
+  final int? totalBytes;
+
+  /// 下载进度 0..1；不知道总长或总长对不上时返回 null（界面用不确定进度条）。
+  double? get fraction {
+    final total = totalBytes;
+    if (stage != BackupSyncStage.downloading) return null;
+    if (total == null || total <= 0) return null;
+    if (receivedBytes < 0 || receivedBytes > total) return null;
+    return receivedBytes / total;
+  }
+
+  /// 界面显示的一句话进度。
+  String get label {
+    switch (stage) {
+      case BackupSyncStage.merging:
+        return '某鲸鱼正在合并到本机…（大库可能要几秒）';
+      case BackupSyncStage.downloading:
+        final total = totalBytes;
+        if (total != null && total > 0 && receivedBytes <= total) {
+          final pct = ((receivedBytes * 100) ~/ total).clamp(0, 100);
+          return '某鲸鱼正在从电脑下载备份：${_formatBytes(receivedBytes)} / '
+              '${_formatBytes(total)}（$pct%）';
+        }
+        if (receivedBytes > 0) {
+          return '某鲸鱼正在从电脑下载备份：已收到 ${_formatBytes(receivedBytes)}';
+        }
+        return '某鲸鱼正在连接电脑…';
+    }
+  }
+}
+
+String _formatBytes(int bytes) {
+  if (bytes < 1024) return '$bytes B';
+  if (bytes < 1024 * 1024) {
+    return '${(bytes / 1024).toStringAsFixed(1)} KB';
+  }
+  return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+}

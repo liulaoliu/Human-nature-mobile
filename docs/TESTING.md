@@ -122,6 +122,14 @@ isolate 解析，别在 `testWidgets` 的 fake async 里起 isolate。asset 路�
 「`learning.load()` → `addPracticeRecord` → `writeSection(practice)`」，
 `writeSection` 是清表重插，不能只传一条新记录。
 
+**13. 流式下载的进度别拿 gzip 的 Content-Length 当真。**
+电脑同步接口会按 `Accept-Encoding` 返回 gzip；`dart:io` 的 `HttpClient` 默认自动解压，
+流的字节数是解压后的，但响应头里的 `Content-Length` 还是压缩后的长度。直接用它算
+百分比会先虚高、再超过 100%。同步客户端检测到 `content-encoding: gzip` 时把总长当
+未知（只报已收字节 + 不确定进度条）；`BackupSyncProgress` 在总长对不上时也返回
+`fraction = null` 兜底。测试用 `MockClient.streaming` 分块喂数据验证回调，不要只测
+一次性 `http.Response`。
+
 ## 四、门禁怎么跑
 
 ```bash

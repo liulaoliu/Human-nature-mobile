@@ -1,4 +1,5 @@
 // 备份页的 smoke：怎么用 / 导出 / 导入三张卡片与按钮文案，外加一条真导入。
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -7,6 +8,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:dlaoshi_app/core/backup_sync.dart';
 import 'package:dlaoshi_app/core/learning.dart' show emptyLearning;
 import 'package:dlaoshi_app/data/db/backup_export.dart';
 import 'package:dlaoshi_app/data/prefs_store.dart';
@@ -54,21 +56,23 @@ class _FakePicker extends FilePicker {
 
 /// 造一份最小可用备份：一个词 + 一条学习记录键都没有。
 String _tinyBackup() => encodeBackupJson(
-      backupPayload(
-        library: const VocabLibrary(items: [
-          VocabItem(
-            id: 'item-zephyr',
-            word: 'zephyr',
-            lemma: 'zephyr',
-            meaning: '微风',
-            createdAt: '2026-11-01T00:00:00.000Z',
-            updatedAt: '2026-11-01T00:00:00.000Z',
-          ),
-        ]),
-        learning: emptyLearning(),
-        exportedAt: '2026-11-15T00:00:00.000Z',
-      ),
-    );
+  backupPayload(
+    library: const VocabLibrary(
+      items: [
+        VocabItem(
+          id: 'item-zephyr',
+          word: 'zephyr',
+          lemma: 'zephyr',
+          meaning: '微风',
+          createdAt: '2026-11-01T00:00:00.000Z',
+          updatedAt: '2026-11-01T00:00:00.000Z',
+        ),
+      ],
+    ),
+    learning: emptyLearning(),
+    exportedAt: '2026-11-15T00:00:00.000Z',
+  ),
+);
 
 /// 测试环境里 `FilePicker.platform` 可能一次都没被初始化（没有插件注册），
 /// 那时 getter 抛 `LateInitializationError`。这里只用来决定收尾要不要还原。
@@ -213,8 +217,14 @@ void main() {
     expect(find.text('电脑同步设置'), findsOneWidget);
 
     // 地址不合法：留在弹窗里提示，不关闭。
-    await tester.enterText(find.byKey(const ValueKey('backup-sync-url')), 'http://');
-    await tester.enterText(find.byKey(const ValueKey('backup-sync-token')), '654321');
+    await tester.enterText(
+      find.byKey(const ValueKey('backup-sync-url')),
+      'http://',
+    );
+    await tester.enterText(
+      find.byKey(const ValueKey('backup-sync-token')),
+      '654321',
+    );
     await tester.tap(find.byKey(const ValueKey('backup-sync-save')));
     await tester.pump();
     expect(find.text('地址或配对码填得不对'), findsOneWidget);
@@ -222,7 +232,9 @@ void main() {
 
     // 改成合法地址：保存成功，卡片显示地址，拉取按钮可用。
     await tester.enterText(
-        find.byKey(const ValueKey('backup-sync-url')), '192.168.43.9:5180');
+      find.byKey(const ValueKey('backup-sync-url')),
+      '192.168.43.9:5180',
+    );
     await tester.tap(find.byKey(const ValueKey('backup-sync-save')));
     await tester.pumpAndSettle();
     expect(find.text('电脑同步设置'), findsNothing);
@@ -245,6 +257,55 @@ void main() {
     await smokeFinish(tester);
   });
 
+  testWidgets('从电脑同步：拉取中显示进度条与当前步骤，完成后收起', (tester) async {
+    smokeUseTallScreen(tester);
+    final db = await smokeOpenDb(tester);
+    final prefs = PrefsStore.memory();
+    await tester.runAsync(
+      () => prefs.write(
+        backupSyncConfigKey,
+        encodeBackupSyncConfig(
+          const BackupSyncConfig(
+            baseUrl: 'http://192.168.43.9:5180',
+            token: '654321',
+          ),
+        ),
+      ),
+    );
+    final gate = Completer<void>();
+    final mock = MockClient((request) async {
+      await gate.future;
+      return http.Response.bytes(utf8.encode(_tinyBackup()), 200);
+    });
+
+    await smokePump(
+      tester,
+      smokeApp(
+        db,
+        const BackupPage(),
+        prefsStore: prefs,
+        backupSyncClient: BackupSyncClient(client: mock),
+      ),
+    );
+
+    await tester.tap(find.byKey(const ValueKey('backup-sync-pull')));
+    await tester.pump();
+    expect(find.byKey(const ValueKey('backup-sync-progress')), findsOneWidget);
+    expect(find.text('某鲸鱼正在连接电脑…'), findsOneWidget);
+
+    gate.complete();
+    for (var i = 0; i < 25; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 20)),
+      );
+      await tester.pump();
+    }
+
+    expect(find.byKey(const ValueKey('backup-sync-progress')), findsNothing);
+    expect(find.textContaining('已从电脑同步'), findsOneWidget);
+    await smokeFinish(tester);
+  });
+
   test('内置样本：文件在仓库里，且已在 pubspec 的 assets 里登记', () {
     // 只查「文件在不在、有没有被 pubspec 收进去」——
     // 真解析一次 33MB 要好几秒，而且 widget 测试里读大 asset 会卡在假异步上，
@@ -260,7 +321,10 @@ void main() {
     expect(file.lengthSync(), greaterThan(30 * 1024 * 1024));
 
     final pubspec = File('pubspec.yaml').readAsStringSync();
-    expect(pubspec.contains('assets/data/'), isTrue,
-        reason: 'pubspec.yaml 的 assets 里没登记 assets/data/');
+    expect(
+      pubspec.contains('assets/data/'),
+      isTrue,
+      reason: 'pubspec.yaml 的 assets 里没登记 assets/data/',
+    );
   });
 }

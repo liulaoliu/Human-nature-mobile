@@ -19,8 +19,8 @@ class BackupViewModel extends ChangeNotifier {
     this._service, {
     BackupSyncClient? syncClient,
     PrefsStore? prefsStore,
-  })  : _sync = syncClient ?? BackupSyncClient(),
-        _prefs = prefsStore ?? PrefsStore.memory() {
+  }) : _sync = syncClient ?? BackupSyncClient(),
+       _prefs = prefsStore ?? PrefsStore.memory() {
     _syncConfig = parseBackupSyncConfig(_prefs.read(backupSyncConfigKey));
   }
 
@@ -34,10 +34,14 @@ class BackupViewModel extends ChangeNotifier {
   BackupExportResult? _lastExport;
   BackupImportResult? _lastImport;
   BackupSyncConfig? _syncConfig;
+  BackupSyncProgress? _syncProgress;
 
   bool get busy => _busy;
   String? get error => _error;
   String get notice => _notice;
+
+  /// 正在从电脑拉取 / 合并时的进度；空闲（包括失败、完成）时为 null。
+  BackupSyncProgress? get syncProgress => _syncProgress;
 
   /// 上一次导出的结果（页面拿它去写文件 + 分享）。
   BackupExportResult? get lastExport => _lastExport;
@@ -144,9 +148,21 @@ class BackupViewModel extends ChangeNotifier {
     _busy = true;
     _error = null;
     _notice = '';
+    _syncProgress = const BackupSyncProgress.downloading();
     notifyListeners();
     try {
-      final text = await _sync.fetchBackup(config);
+      final text = await _sync.fetchBackup(
+        config,
+        onProgress: (int received, int? total) {
+          _syncProgress = BackupSyncProgress.downloading(
+            receivedBytes: received,
+            totalBytes: total,
+          );
+          notifyListeners();
+        },
+      );
+      _syncProgress = const BackupSyncProgress.merging();
+      notifyListeners();
       final result = await _service.merge(text);
       _lastImport = result;
       _notice = result.skipped
@@ -164,6 +180,7 @@ class BackupViewModel extends ChangeNotifier {
       return null;
     } finally {
       _busy = false;
+      _syncProgress = null;
       notifyListeners();
     }
   }
